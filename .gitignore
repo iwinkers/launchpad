@@ -1,0 +1,15 @@
+# 构建产物
+build/
+启动台.app/
+
+# 分发物与截图（不入库）
+*.dmg
+*.zip
+预览*.png
+图标*.png
+
+# 系统
+.DS_Store
+# 杂物
+3639
+build.sh.bak

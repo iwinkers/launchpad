@@ -1,0 +1,548 @@
+import Foundation
+import AppKit
+import Combine
+
+// MARK: - 数据模型
+
+final class AppModel: ObservableObject {
+    @Published private(set) var apps: [String: AppInfo] = [:]
+    @Published var slots: [Slot] = []
+    @Published private(set) var scanCount: Int = 0
+
+    private let storeKey = "LaunchpadLayout.v1"
+    private var pinyinCache: [String: String] = [:]
+    private var initialsCache: [String: String] = [:]
+    private var scanOrder: [String] = []
+
+    /// 云端布局被套用后回调（用来刷新界面）
+    var onCloudApply: (() -> Void)?
+    private let cloudStampKey = "LaunchpadLayoutCloudStamp"
+    private var applyingRemote = false
+    private var cloudWatcher: DispatchSourceFileSystemObject?
+
+    static let defaultFolderName = "文件夹"
+
+    init() {
+        reload()
+    }
+
+    // MARK: 扫描
+
+    func reload() {
+        let scanned = AppScanner.scan(excluding: Bundle.main.bundlePath)
+        var map: [String: AppInfo] = [:]
+        var order: [String] = []
+        pinyinCache.removeAll()
+        initialsCache.removeAll()
+        for info in scanned {
+            map[info.path] = info
+            order.append(info.path)
+            pinyinCache[info.path] = launchpadPinyin(info.name)
+            initialsCache[info.path] = launchpadInitials(info.name)
+        }
+        apps = map
+        scanOrder = order
+        scanCount = order.count
+
+        if let saved = loadSaved() {
+            slots = merge(saved: saved, order: order)
+        } else {
+            slots = order.map { Slot.app($0) }
+        }
+        pullOrPushCloud()
+        persistLocal()
+    }
+
+    private func merge(saved: [Slot], order: [String]) -> [Slot] {
+        let valid = Set(order)
+        var used = Set<String>()
+        var result: [Slot] = []
+
+        for slot in saved {
+            switch slot {
+            case .app(let path):
+                guard valid.contains(path), !used.contains(path) else { continue }
+                used.insert(path)
+                result.append(.app(path))
+            case .folder(var folder):
+                let inside = folder.apps.filter { valid.contains($0) && !used.contains($0) }
+                inside.forEach { used.insert($0) }
+                let wasEmpty = folder.apps.isEmpty
+                folder.apps = inside
+                if inside.count >= 2 {
+                    result.append(.folder(folder))
+                } else if let only = inside.first {
+                    // 只剩 1 个 → 自动解散成普通应用
+                    result.append(.app(only))
+                } else if wasEmpty {
+                    // 手动新建、还没放应用的空文件夹：保留
+                    result.append(.folder(folder))
+                }
+            }
+        }
+        for path in order where !used.contains(path) {
+            result.append(.app(path))
+        }
+        return result
+    }
+
+    // MARK: 持久化
+
+    private func loadSaved() -> [Slot]? {
+        guard let data = UserDefaults.standard.data(forKey: storeKey) else { return nil }
+        return try? JSONDecoder().decode([Slot].self, from: data)
+    }
+
+    private func persistLocal() {
+        if let data = try? JSONEncoder().encode(slots) {
+            UserDefaults.standard.set(data, forKey: storeKey)
+        }
+    }
+
+    func persist() {
+        // 自测专用：跑拖拽/文件夹用例时不要污染真布局
+        if ProcessInfo.processInfo.environment["LP_TEST_NO_PERSIST"] == "1" { return }
+        persistLocal()
+        guard !applyingRemote else { return }
+        pushCloud()
+    }
+
+    // MARK: - iCloud 同步
+
+    private struct CloudPayload: Codable {
+        var version: Int
+        var updatedAt: Double
+        var device: String
+        var slots: [Slot]
+    }
+
+    private var cloudFolderURL: URL? {
+        let base = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: base.path) else { return nil }
+        let dir = base.appendingPathComponent("启动台", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        return dir
+    }
+
+    private var cloudFileURL: URL? {
+        cloudFolderURL?.appendingPathComponent("布局.json")
+    }
+
+    private var localStamp: Double {
+        get { UserDefaults.standard.double(forKey: cloudStampKey) }
+        set { UserDefaults.standard.set(newValue, forKey: cloudStampKey) }
+    }
+
+    private func readCloud() -> CloudPayload? {
+        guard let url = cloudFileURL, FileManager.default.fileExists(atPath: url.path) else { return nil }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(CloudPayload.self, from: data)
+    }
+
+    private func pushCloud() {
+        guard let url = cloudFileURL else { return }
+        let payload = CloudPayload(
+            version: 1,
+            updatedAt: Date().timeIntervalSince1970,
+            device: Host.current().localizedName ?? "Mac",
+            slots: slots
+        )
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        if (try? data.write(to: url, options: .atomic)) != nil {
+            localStamp = payload.updatedAt
+        }
+    }
+
+    /// 启动对齐：云端更新就套用，本地更新就上传
+    private func pullOrPushCloud() {
+        startCloudWatcher()
+        guard let cloud = readCloud() else {
+            pushCloud()
+            return
+        }
+        if cloud.updatedAt > localStamp + 0.5 {
+            apply(cloud)
+        } else if localStamp > cloud.updatedAt + 0.5 {
+            pushCloud()
+        }
+    }
+
+    private func apply(_ cloud: CloudPayload) {
+        applyingRemote = true
+        slots = merge(saved: cloud.slots, order: scanOrder)
+        applyingRemote = false
+        localStamp = cloud.updatedAt
+        persistLocal()
+        onCloudApply?()
+    }
+
+    /// 设置面板里显示的一行同步状态：已同步 / 同步中 / 未启用
+    func cloudStatus() -> (text: String, ok: Bool) {
+        guard let folder = cloudFolderURL else { return ("未启用 · 未登录 iCloud", false) }
+        let url = folder.appendingPathComponent("布局.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return ("尚未同步", false) }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard let date = attrs?[.modificationDate] as? Date else { return ("尚未同步", false) }
+        let stamp = date.timeIntervalSince1970
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        let clock = f.string(from: date)
+        if abs(stamp - localStamp) < 3 { return ("已同步 · \(clock)", true) }
+        return (stamp > localStamp ? "同步中 · 正在应用云端版本" : "同步中 · 正在上传本机布局", false)
+    }
+
+    /// 盯着云文件：另一台改完落地后这边几秒内自动跟上
+    private func startCloudWatcher() {
+        cloudWatcher?.cancel()
+        cloudWatcher = nil
+        guard let url = cloudFileURL, FileManager.default.fileExists(atPath: url.path) else { return }
+        let fd = open(url.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .extend, .rename, .delete],
+            queue: .main
+        )
+        src.setEventHandler { [weak self] in
+            guard let self else { return }
+            if src.data.contains(.rename) || src.data.contains(.delete) {
+                // iCloud 原子替换后句柄失效，稍后重新挂监听
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { self.startCloudWatcher() }
+                return
+            }
+            guard let cloud = self.readCloud(), cloud.updatedAt > self.localStamp + 0.5 else { return }
+            self.apply(cloud)
+        }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        cloudWatcher = src
+    }
+
+    /// 把所有 app 图标按名称排成 A→Z（和系统启动台一样按显示名排，中文按拼音），
+    /// 文件夹留在原来的格子里不动，文件夹内部的顺序也不动
+    func sortAppsAlphabetically() {
+        let folderIndices = slots.indices.filter { if case .folder = slots[$0] { return true } else { return false } }
+        // 只排「摆在主面板上」的 app：文件夹里的不参与，免得把它们也拽出来造成重复
+        var paths = Set<String>()
+        for slot in slots { if case .app(let path) = slot { paths.insert(path) } }
+
+        func sortKey(_ path: String) -> String {
+            if let cached = pinyinCache[path], !cached.isEmpty { return cached.lowercased() }
+            let name = apps[path]?.name ?? URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            let py = launchpadPinyin(name).lowercased()
+            return py.isEmpty ? name.lowercased() : py
+        }
+        let sorted = paths.sorted { a, b in
+            let ka = sortKey(a), kb = sortKey(b)
+            if ka != kb { return ka.localizedStandardCompare(kb) == .orderedAscending }
+            return a < b
+        }
+
+        var result: [Slot] = []
+        var next = 0
+        for index in slots.indices {
+            if folderIndices.contains(index) {
+                result.append(slots[index])
+            } else if next < sorted.count {
+                result.append(.app(sorted[next]))
+                next += 1
+            }
+        }
+        while next < sorted.count {
+            result.append(.app(sorted[next]))
+            next += 1
+        }
+        slots = result
+        persist()
+    }
+
+    func resetLayout() {
+        UserDefaults.standard.removeObject(forKey: storeKey)
+        slots = apps.values
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { Slot.app($0.path) }
+        persist()
+    }
+
+    // MARK: 检索
+
+    /// 搜索结果按「像不像」排序，第一条就是回车会打开的那一个。
+    /// 匹配面：原名 / 全拼 / 拼音首字母 / 子序列模糊（wxz → weixinzhushou）。
+    /// 多个关键词用空格隔开时按「全部命中」处理。
+    func displaySlots(query: String) -> [Slot] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return slots }
+        let tokens = trimmed
+            .split(whereSeparator: { $0 == " " || $0 == "\u{3000}" })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return slots }
+
+        var hits: [(slot: Slot, score: Int, order: Int)] = []
+        for (order, slot) in slots.enumerated() {
+            switch slot {
+            case .app(let path):
+                if let score = appScore(path: path, tokens: tokens) {
+                    hits.append((slot, score, order))
+                }
+            case .folder(let folder):
+                if let score = textScore(folder.name, tokens: tokens) {
+                    // 文件夹名命中比「文件夹里某个 app 命中」更贴近意图，往前排
+                    hits.append((slot, score + 120, order))
+                } else {
+                    for path in folder.apps {
+                        if let score = appScore(path: path, tokens: tokens) {
+                            hits.append((.app(path), score, order))
+                        }
+                    }
+                }
+            }
+        }
+        hits.sort { $0.score == $1.score ? $0.order < $1.order : $0.score > $1.score }
+        return hits.map { $0.slot }
+    }
+
+    private func appScore(path: String, tokens: [String]) -> Int? {
+        guard let info = apps[path] else { return nil }
+        return textScore(info.name,
+                         tokens: tokens,
+                         pinyin: pinyinCache[path],
+                         initials: initialsCache[path])
+    }
+
+    /// 每个关键词都要命中（多词是「并且」），命中分相加
+    private func textScore(_ text: String,
+                           tokens: [String],
+                           pinyin: String? = nil,
+                           initials: String? = nil) -> Int? {
+        let name = text.lowercased()
+        let py = pinyin ?? launchpadPinyin(text)
+        let ini = initials ?? launchpadInitials(text)
+        var total = 0
+        for token in tokens {
+            var best = 0
+            best = max(best, matchScore(name, token))
+            best = max(best, matchScore(py, token))
+            best = max(best, matchScore(ini, token))
+            if best == 0 {
+                // 兜底：查询词里带空格、逐词都对不上时，用整串再试一次
+                best = matchScore(name, tokens.joined())
+            }
+            guard best > 0 else { return nil }
+            total += best
+        }
+        // 关键词越长命中越可信，避免短词尾巴上的模糊命中压过精确命中
+        return total
+    }
+
+    /// 精确 > 前缀 > 包含 > 子序列模糊
+    private func matchScore(_ haystack: String, _ needle: String) -> Int {
+        guard !needle.isEmpty, !haystack.isEmpty else { return 0 }
+        if haystack == needle { return 1000 }
+        if haystack.hasPrefix(needle) {
+            return 900 - min(200, haystack.count - needle.count)
+        }
+        if let range = haystack.range(of: needle) {
+            let offset = haystack.distance(from: haystack.startIndex, to: range.lowerBound)
+            return 700 - min(300, offset * 12)
+        }
+        // 子序列模糊：字要按顺序出现，而且总跨度不能太散（太散就是噪音）
+        guard needle.count >= 2 else { return 0 }
+        var cursor = haystack.startIndex
+        var first: String.Index?
+        for character in needle {
+            guard let found = haystack[cursor...].firstIndex(of: character) else { return 0 }
+            if first == nil { first = found }
+            cursor = haystack.index(after: found)
+        }
+        guard let start = first else { return 0 }
+        let span = haystack.distance(from: start, to: cursor)
+        guard span <= needle.count * 4 + 4 else { return 0 }
+        return 400 - min(200, span * 6)
+    }
+
+    func info(for path: String) -> AppInfo? { apps[path] }
+
+    // MARK: 拖拽落位
+
+    func drop(token: String, at targetIndex: Int, centerHit: Bool) {
+        guard slots.indices.contains(targetIndex) else { return }
+        guard let sourceIndex = slots.firstIndex(where: { $0.id == token }) else { return }
+        if sourceIndex == targetIndex { return }
+
+        let source = slots[sourceIndex]
+        let target = slots[targetIndex]
+
+        if centerHit {
+            switch (source, target) {
+            case (.app(let draggedPath), .app(let targetPath)):
+                makeFolder(paths: [targetPath, draggedPath], first: targetIndex, second: sourceIndex)
+                persist()
+                return
+            case (.app(let draggedPath), .folder(let folder)):
+                addToFolder(folder.id, path: draggedPath)
+                slots.remove(at: sourceIndex)
+                persist()
+                return
+            case (.folder(let from), .folder(let into)):
+                mergeFolder(from.id, into: into.id)
+                persist()
+                return
+            default:
+                break
+            }
+        }
+
+        let item = slots.remove(at: sourceIndex)
+        var destination = targetIndex
+        if sourceIndex < targetIndex { destination -= 1 }
+        destination = max(0, min(destination, slots.count))
+        slots.insert(item, at: destination)
+        persist()
+    }
+
+    private func makeFolder(paths: [String], first: Int, second: Int) {
+        let lower = min(first, second)
+        let upper = max(first, second)
+        slots.remove(at: upper)
+        slots.remove(at: lower)
+        let folder = FolderRef(name: Self.defaultFolderName, apps: paths)
+        slots.insert(.folder(folder), at: lower)
+    }
+
+    // MARK: 新建文件夹
+
+    @discardableResult
+    func createFolder(name: String, at index: Int) -> UUID {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder = FolderRef(name: trimmed.isEmpty ? Self.defaultFolderName : trimmed, apps: [])
+        let position = max(0, min(index, slots.count))
+        slots.insert(.folder(folder), at: position)
+        persist()
+        return folder.id
+    }
+
+    // MARK: 文件夹操作
+
+    func folder(id: UUID) -> FolderRef? {
+        for slot in slots {
+            if case .folder(let folder) = slot, folder.id == id { return folder }
+        }
+        return nil
+    }
+
+    func folderIndex(id: UUID) -> Int? {
+        slots.firstIndex { slot in
+            if case .folder(let folder) = slot { return folder.id == id }
+            return false
+        }
+    }
+
+    func renameFolder(id: UUID, to newName: String) {
+        guard let index = folderIndex(id: id) else { return }
+        guard case .folder(var folder) = slots[index] else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        folder.name = trimmed.isEmpty ? Self.defaultFolderName : trimmed
+        slots[index] = .folder(folder)
+        persist()
+    }
+
+    /// 文件夹内换位：把第 from 个 app 移到第 to 个位置（文件夹内页拖动排序用）
+    func moveApp(inFolder folderID: UUID, from: Int, to: Int) {
+        guard let index = folderIndex(id: folderID) else { return }
+        guard case .folder(var folder) = slots[index] else { return }
+        guard folder.apps.indices.contains(from), from != to else { return }
+        let item = folder.apps.remove(at: from)
+        var destination = to
+        if from < to { destination -= 1 }
+        destination = max(0, min(destination, folder.apps.count))
+        folder.apps.insert(item, at: destination)
+        slots[index] = .folder(folder)
+        persist()
+    }
+
+    func addToFolder(_ folderID: UUID, path: String) {
+        guard let index = folderIndex(id: folderID) else { return }
+        guard case .folder(var folder) = slots[index] else { return }
+        if !folder.apps.contains(path) { folder.apps.append(path) }
+        slots[index] = .folder(folder)
+    }
+
+    func mergeFolder(_ sourceID: UUID, into targetID: UUID) {
+        guard sourceID != targetID,
+              let sourceIndex = folderIndex(id: sourceID),
+              let targetIndex = folderIndex(id: targetID),
+              case .folder(var target) = slots[targetIndex],
+              case .folder(let source) = slots[sourceIndex] else { return }
+        for path in source.apps where !target.apps.contains(path) {
+            target.apps.append(path)
+        }
+        slots.remove(at: sourceIndex)
+        let newTargetIndex = sourceIndex < targetIndex ? targetIndex - 1 : targetIndex
+        slots[newTargetIndex] = .folder(target)
+        persist()
+    }
+
+    func removeFromFolder(_ folderID: UUID, path: String) {
+        guard let index = folderIndex(id: folderID) else { return }
+        guard case .folder(var folder) = slots[index] else { return }
+        folder.apps.removeAll { $0 == path }
+        // 剩不到 2 个应用就自动解散：1 个退回成普通应用图标，0 个直接消失
+        if folder.apps.count >= 2 {
+            slots[index] = .folder(folder)
+        } else if let only = folder.apps.first {
+            slots[index] = .app(only)
+        } else {
+            slots.remove(at: index)
+        }
+        slots.append(.app(path))
+        persist()
+    }
+
+    /// 把应用从文件夹里拖出来：落在哪儿就插到哪儿（targetIndex 为松手位置对应的槽位）
+    func pullOutOfFolder(_ folderID: UUID, path: String, to targetIndex: Int?) {
+        guard let index = folderIndex(id: folderID),
+              case .folder(var folder) = slots[index] else { return }
+        folder.apps.removeAll { $0 == path }
+
+        var removedSlot = false
+        if folder.apps.count >= 2 {
+            slots[index] = .folder(folder)
+        } else if let only = folder.apps.first {
+            slots[index] = .app(only)
+        } else {
+            slots.remove(at: index)
+            removedSlot = true
+        }
+
+        var insertAt = targetIndex ?? (index + 1)
+        if removedSlot && insertAt > index { insertAt -= 1 }
+        insertAt = max(0, min(insertAt, slots.count))
+        slots.insert(.app(path), at: insertAt)
+        persist()
+    }
+
+    func dissolveFolder(_ folderID: UUID) {
+        guard let index = folderIndex(id: folderID),
+              case .folder(let folder) = slots[index] else { return }
+        slots.remove(at: index)
+        slots.insert(contentsOf: folder.apps.map { Slot.app($0) }, at: index)
+        persist()
+    }
+
+    func remove(slotID: String) {
+        slots.removeAll { $0.id == slotID }
+        persist()
+    }
+
+    // MARK: 启动
+
+    func launch(path: String) {
+        let url = URL(fileURLWithPath: path)
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
+    }
+}
+

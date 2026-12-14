@@ -1,0 +1,329 @@
+import AppKit
+
+final class IconStore {
+    static let shared = IconStore()
+    /// 后台准备好一枚新图标就广播一次（已合并，最多 20Hz）
+    static let didUpdate = Notification.Name("LaunchpadIconStoreDidUpdate")
+
+    private let lock = NSLock()
+    private var appIcons: [String: NSImage] = [:]
+    private var folderIcons: [String: NSImage] = [:]
+    private var loading: Set<String> = []
+    /// 当前外观：缓存必须按外观分桶，否则切浅色/深色后旧位图会一直用下去
+    private var darkFlag = false
+
+    /// 栅格化尺寸：图标显示最大约 96pt，2x 屏 192px 足够，比原来 256 省 44% 位图开销
+    static let rasterSide: CGFloat = 192
+
+    private let queue = DispatchQueue(
+        label: "com.iwinkers.launchpad.icons",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    var isDark: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return darkFlag
+    }
+
+    /// 外观变化时调用：换桶并丢掉另一套外观的位图
+    func setAppearance(dark: Bool) {
+        lock.lock()
+        let changed = darkFlag != dark
+        darkFlag = dark
+        if changed {
+            appIcons.removeAll()
+            folderIcons.removeAll()
+            loading.removeAll()
+        }
+        lock.unlock()
+    }
+
+    /// 自测用：看某枚已栅格化图标的平均亮度，判断是哪一套外观
+    func debugIconBrightness(for path: String) -> Double {
+        guard let image = cachedIcon(for: path),
+              let rep = image.representations.first as? NSBitmapImageRep,
+              let data = rep.bitmapData else { return -1 }
+        let bpp = max(1, rep.bitsPerPixel / 8)
+        var sum = 0.0
+        var n = 0.0
+        for i in stride(from: 0, to: rep.bytesPerRow * rep.pixelsHigh, by: bpp) {
+            sum += 0.299 * Double(data[i]) + 0.587 * Double(data[i + 1]) + 0.114 * Double(data[i + 2])
+            n += 1
+        }
+        return n > 0 ? sum / n : -1
+    }
+
+    private var appearancePrefix: String { darkFlag ? "D|" : "L|" }
+
+    /// 还没栅格化好的图标用这个顶着：主线程绝不为一张位图等下去
+    lazy var placeholderIcon: NSImage = IconStore.makePlaceholder(side: IconStore.rasterSide)
+    lazy var placeholderFolder: NSImage = IconStore.makeFolderPlaceholder(side: IconStore.rasterSide)
+
+    // MARK: 取图标
+
+    /// 永不阻塞：有缓存直接给，没有就给占位图并排进后台队列
+    func icon(for path: String) -> NSImage {
+        if let cached = cachedIcon(for: path) { return cached }
+        schedule(path)
+        return placeholderIcon
+    }
+
+    func cachedIcon(for path: String) -> NSImage? {
+        lock.lock(); defer { lock.unlock() }
+        return appIcons[appearancePrefix + path]
+    }
+
+    func isCached(_ path: String) -> Bool {
+        cachedIcon(for: path) != nil
+    }
+
+    /// 预热：全部丢后台，主线程立刻返回
+    func preload(paths: [String]) {
+        for path in Set(paths) { schedule(path) }
+    }
+
+    private func schedule(_ path: String) {
+        lock.lock()
+        let key = appearancePrefix + path
+        if appIcons[key] != nil || loading.contains(key) {
+            lock.unlock()
+            return
+        }
+        loading.insert(key)
+        let dark = darkFlag
+        lock.unlock()
+
+        queue.async { [weak self] in
+            let image = IconStore.loadIcon(path: path, dark: dark)
+            guard let self else { return }
+            self.lock.lock()
+            self.appIcons[key] = image
+            self.loading.remove(key)
+            // 成员图标到齐了，已合成的文件夹缩略图要作废重算
+            self.folderIcons.removeAll()
+            self.lock.unlock()
+            self.notifyUpdate()
+        }
+    }
+
+    private var notifyScheduled = false
+    private func notifyUpdate() {
+        lock.lock()
+        if notifyScheduled {
+            lock.unlock()
+            return
+        }
+        notifyScheduled = true
+        lock.unlock()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.notifyScheduled = false
+            self.lock.unlock()
+            NotificationCenter.default.post(name: IconStore.didUpdate, object: nil)
+        }
+    }
+
+    // MARK: 栅格化（后台线程）
+
+    private static func loadIcon(path: String, dark: Bool) -> NSImage {
+        let file = cacheFile(path: path, dark: dark)
+        // 1) 磁盘缓存命中：直接读 PNG，比向系统要图标再画一遍快一个数量级
+        if let data = try? Data(contentsOf: file),
+           let image = NSImage(data: data), image.isValid {
+            return image
+        }
+        // 2) 冷启动：向系统要图标再栅格化，顺手写盘
+        // 系统图标按"取的时候"的外观解析：必须在外观上下文里取，不然深色桶拿到的是浅色版
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        var painted: NSImage?
+        let paint = {
+            let source = NSWorkspace.shared.icon(forFile: path)
+            source.size = NSSize(width: rasterSide, height: rasterSide)
+            painted = rasterize(source, side: rasterSide, dark: dark)
+        }
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(paint)
+        } else {
+            paint()
+        }
+        guard let raster = painted else { return NSWorkspace.shared.icon(forFile: path) }
+        if let rep = raster.representations.first as? NSBitmapImageRep,
+           let png = rep.representation(using: .png, properties: [:]) {
+            try? png.write(to: file, options: .atomic)
+        }
+        return raster
+    }
+
+    static func rasterize(_ source: NSImage, side: CGFloat, dark: Bool = false) -> NSImage {
+        let px = Int(side.rounded())
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px, pixelsHigh: px,
+            bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return source }
+
+        rep.size = NSSize(width: side, height: side)
+        guard let context = NSGraphicsContext(bitmapImageRep: rep) else { return source }
+
+        // 系统图标是"动态图标"：同一张 NSImage 在浅色/深色下画出不同外观。
+        // 后台队列里没有当前外观上下文，不显式指定就会一直沿用它启动时那一套，
+        // 所以这里按目标外观包一层，浅色桶的位图一定是浅色版。
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        appearance?.performAsCurrentDrawingAppearance {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            context.imageInterpolation = .high
+            source.draw(
+                in: NSRect(x: 0, y: 0, width: side, height: side),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
+        let image = NSImage(size: NSSize(width: side, height: side))
+        image.addRepresentation(rep)
+        return image
+    }
+
+    // MARK: 磁盘缓存
+
+    private static let cacheDirectory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = base.appendingPathComponent("com.iwinkers.launchpad/icons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func cacheFile(path: String, dark: Bool) -> URL {
+        // 带上 App 的修改时间：应用升级后旧位图自动失效
+        let stamp = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)
+            .flatMap { $0 }?.timeIntervalSince1970 ?? 0
+        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v3"
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in raw.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 0x100000001b3
+        }
+        return cacheDirectory.appendingPathComponent(String(hash, radix: 36) + ".png")
+    }
+
+    // MARK: 占位图
+
+    private static func makePlaceholder(side: CGFloat) -> NSImage {
+        let image = NSImage(size: NSSize(width: side, height: side))
+        image.lockFocus()
+        let rect = NSRect(x: 0, y: 0, width: side, height: side)
+        let inset = rect.insetBy(dx: side * 0.06, dy: side * 0.06)
+        let path = NSBezierPath(roundedRect: inset, xRadius: side * 0.22, yRadius: side * 0.22)
+        NSColor(calibratedWhite: 0.5, alpha: 0.22).setFill()
+        path.fill()
+        image.unlockFocus()
+        return image
+    }
+
+    private static func makeFolderPlaceholder(side: CGFloat) -> NSImage {
+        let image = NSImage(size: NSSize(width: side, height: side))
+        image.lockFocus()
+        let rect = NSRect(x: 0, y: 0, width: side, height: side)
+        let inset = rect.insetBy(dx: side * 0.015, dy: side * 0.015)
+        let path = NSBezierPath(roundedRect: inset, xRadius: side * 0.22, yRadius: side * 0.22)
+        NSColor(calibratedWhite: 1.0, alpha: 0.20).setFill()
+        path.fill()
+        image.unlockFocus()
+        return image
+    }
+
+    /// dragStyle：拖拽跟手那一版。系统启动台拖文件夹时是一块磨砂白托盘（能透出底下被压住的图标，
+    /// 但不是透明的），所以这里把白底加厚到 0.72，边线提亮，看着才是"液态玻璃"而不是一块灰。
+    func folderIcon(apps: [String], folderID: UUID, plateAlpha: CGFloat = 0.20, strokeAlpha: CGFloat = 0.18) -> NSImage {
+        lock.lock()
+        let key = appearancePrefix + String(format: "p%.2f-", plateAlpha) + folderID.uuidString + "-" + apps.joined(separator: "|")
+        let cached = folderIcons[key]
+        let ready = apps.allSatisfy { appIcons[appearancePrefix + $0] != nil }
+        lock.unlock()
+        if let cached { return cached }
+        // 成员图标还在后台栅格化：先给个底，等它们到齐再合成
+        guard ready else {
+            for path in apps { schedule(path) }
+            return placeholderFolder
+        }
+
+        let size: CGFloat = 256
+        let image = NSImage(size: NSSize(width: size, height: size))
+        image.lockFocus()
+
+        let rect = NSRect(x: 0, y: 0, width: size, height: size)
+        let inset = rect.insetBy(dx: size * 0.015, dy: size * 0.015)
+        let path = NSBezierPath(roundedRect: inset, xRadius: size * 0.22, yRadius: size * 0.22)
+        NSColor(calibratedWhite: 1.0, alpha: plateAlpha).setFill()
+        path.fill()
+        NSColor(calibratedWhite: 1.0, alpha: strokeAlpha).setStroke()
+        path.lineWidth = size * 0.006
+        path.stroke()
+
+        let inner = rect.insetBy(dx: size * 0.125, dy: size * 0.125)
+        let items = Array(apps.prefix(9))
+
+        // 缩略图标走「居中的等距网格」：1 个居中，2 个并排，3 个一行，4 个 2×2，更多 3×3
+        let cols: Int = {
+            switch items.count {
+            case 0, 1: return 1
+            case 2: return 2
+            case 3: return 3
+            case 4: return 2
+            default: return 3
+            }
+        }()
+        let rows = max(1, Int(ceil(Double(items.count) / Double(cols))))
+        let cell = inner.width / CGFloat(cols)
+        let gridHeight = cell * CGFloat(rows)
+        let top = inner.midY + gridHeight / 2
+        let slot = cell * 0.84
+
+        for (index, appPath) in items.enumerated() {
+            let row = index / cols
+            let column = index % cols
+            let inRow = (row == rows - 1) ? (items.count - row * cols) : cols
+            let rowWidth = CGFloat(inRow) * cell
+            let rowLeft = inner.midX - rowWidth / 2
+            let cx = rowLeft + (CGFloat(column) + 0.5) * cell
+            let cy = top - (CGFloat(row) + 0.5) * cell
+            icon(for: appPath).draw(
+                in: NSRect(x: cx - slot / 2, y: cy - slot / 2, width: slot, height: slot),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0
+            )
+        }
+
+        if items.isEmpty {
+            // 空文件夹：中间画一个淡淡的加号，提示还能往里放东西
+            let c = NSPoint(x: rect.midX, y: rect.midY)
+            let arm = size * 0.11
+            let plus = NSBezierPath()
+            plus.move(to: NSPoint(x: c.x - arm, y: c.y))
+            plus.line(to: NSPoint(x: c.x + arm, y: c.y))
+            plus.move(to: NSPoint(x: c.x, y: c.y - arm))
+            plus.line(to: NSPoint(x: c.x, y: c.y + arm))
+            plus.lineCapStyle = .round
+            plus.lineWidth = size * 0.026
+            NSColor(calibratedWhite: 1.0, alpha: 0.55).setStroke()
+            plus.stroke()
+        }
+
+        image.unlockFocus()
+
+        lock.lock()
+        folderIcons[key] = image
+        lock.unlock()
+        return image
+    }
+}
