@@ -443,6 +443,10 @@ final class LaunchpadView: NSView {
         panel.cloudStatusProvider = { [weak self] in
             self?.model.cloudStatus() ?? (text: "—", ok: false)
         }
+        panel.setCloudEnabled(model.cloudSyncEnabled)
+        panel.onCloudToggle = { [weak self] enabled in
+            self?.model.setCloudSyncEnabled(enabled)
+        }
         panel.onCheckUpdate = { [weak self] in
             self?.beginUpdateCheck(manual: true)
         }

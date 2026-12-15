@@ -144,6 +144,24 @@ final class AppModel: ObservableObject {
 
     // MARK: - iCloud 同步
 
+    /// 设置面板里的「iCloud 同步」开关：关掉就只读本机布局，不读也不写云端
+    static let cloudSyncEnabledKey = "LaunchpadCloudSyncEnabled"
+
+    var cloudSyncEnabled: Bool {
+        UserDefaults.standard.object(forKey: Self.cloudSyncEnabledKey) as? Bool ?? true
+    }
+
+    /// 切换开关：立刻生效，并重新对齐一次（开=拉/推，关=撤掉监听）
+    func setCloudSyncEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: Self.cloudSyncEnabledKey)
+        if enabled {
+            pullOrPushCloud()
+        } else {
+            cloudWatcher?.cancel()
+            cloudWatcher = nil
+        }
+    }
+
     private struct CloudPayload: Codable {
         var version: Int
         var updatedAt: Double
@@ -178,7 +196,7 @@ final class AppModel: ObservableObject {
     }
 
     private func pushCloud() {
-        guard let url = cloudFileURL else { return }
+        guard cloudSyncEnabled, let url = cloudFileURL else { return }
         let payload = CloudPayload(
             version: 1,
             updatedAt: Date().timeIntervalSince1970,
@@ -193,6 +211,12 @@ final class AppModel: ObservableObject {
 
     /// 启动对齐：云端更新就套用，本地更新就上传
     private func pullOrPushCloud() {
+        guard cloudSyncEnabled else {
+            // 关掉同步：连监听一起撤掉，云端改了也不来打扰本机布局
+            cloudWatcher?.cancel()
+            cloudWatcher = nil
+            return
+        }
         startCloudWatcher()
         guard let cloud = readCloud() else {
             pushCloud()
@@ -216,6 +240,7 @@ final class AppModel: ObservableObject {
 
     /// 设置面板里显示的一行同步状态：已同步 / 同步中 / 未启用
     func cloudStatus() -> (text: String, ok: Bool) {
+        guard cloudSyncEnabled else { return ("已关闭 · 只用本机布局", false) }
         guard let folder = cloudFolderURL else { return ("未启用 · 未登录 iCloud", false) }
         let url = folder.appendingPathComponent("布局.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return ("尚未同步", false) }
@@ -233,6 +258,7 @@ final class AppModel: ObservableObject {
     private func startCloudWatcher() {
         cloudWatcher?.cancel()
         cloudWatcher = nil
+        guard cloudSyncEnabled else { return }
         guard let url = cloudFileURL, FileManager.default.fileExists(atPath: url.path) else { return }
         let fd = open(url.path, O_EVTONLY)
         guard fd >= 0 else { return }

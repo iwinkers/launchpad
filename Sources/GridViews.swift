@@ -1401,7 +1401,9 @@ final class SettingsPanelView: NSView {
     var cloudStatusProvider: (() -> (text: String, ok: Bool))? {
         didSet { refreshCloudStatus() }
     }
+    var onCloudToggle: ((Bool) -> Void)?
     private let cloudCaption = NSTextField(labelWithString: "iCloud 同步")
+    private let cloudSwitch = NSSwitch()
     private let cloudStatus = NSTextField(labelWithString: "—")
     private var cloudTimer: Timer?
     private var cloudIsOK = false
@@ -1593,6 +1595,10 @@ final class SettingsPanelView: NSView {
 
         cloudCaption.font = NSFont.systemFont(ofSize: 13)
         addSubview(cloudCaption)
+        cloudSwitch.target = self
+        cloudSwitch.action = #selector(cloudSwitchChanged)
+        cloudSwitch.toolTip = "关掉后只使用本机布局，不读也不写 iCloud"
+        addSubview(cloudSwitch)
         cloudStatus.font = NSFont.systemFont(ofSize: 13, weight: .medium)
         cloudStatus.lineBreakMode = .byTruncatingTail
         addSubview(cloudStatus)
@@ -1658,9 +1664,20 @@ final class SettingsPanelView: NSView {
 
         // 底部三行：iCloud 同步状态 → 提示 → 退出按钮
         cloudCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
-        cloudStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90, height: 17)
+        cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: y - 4, width: 40, height: 22)
+        cloudStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 48, height: 17)
         hintLabel.frame = NSRect(x: inset, y: y + 22, width: width, height: 16)
         quitButton.frame = NSRect(x: inset, y: y + 42, width: width, height: 34)
+    }
+
+    @objc private func cloudSwitchChanged() {
+        onCloudToggle?(cloudSwitch.state == .on)
+        refreshCloudStatus()
+    }
+
+    func setCloudEnabled(_ enabled: Bool) {
+        cloudSwitch.state = enabled ? .on : .off
+        refreshCloudStatus()
     }
 
     func setThemeMode(_ mode: Int) {
