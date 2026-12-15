@@ -348,13 +348,6 @@ final class LaunchpadController: NSObject {
             }
         }
 
-        if ProcessInfo.processInfo.environment["LP_TEST_DOCKSUCK"] == "1" {
-            let slow = Double(ProcessInfo.processInfo.environment["LP_TEST_DOCKSUCK_SPEED"] ?? "1") ?? 1
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                self?.contentView.debugPlayDockSuck(slow: slow)
-            }
-        }
-
         if let drop = ProcessInfo.processInfo.environment["LP_TEST_DOCKDROP"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
                 let x = ProcessInfo.processInfo.environment["LP_TEST_DOCKDROP_X"].flatMap { Double($0) }

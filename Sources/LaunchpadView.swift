@@ -2381,23 +2381,12 @@ final class LaunchpadView: NSView {
         return true
     }
 
-    /// 拖到坞上松手：图标先一路缩小收进坞里，动画落地那一刻再真正写配置、重启 Dock，
-    /// 让新那枚图标正好接在淡出的位置上（Finder 拖进 Dock 是同一个观感）
+    /// 拖到坞上松手：按 LaunchOS 的做法直接写 Dock 配置并重启 Dock，
+    /// 图标就出现在你放下的那一格（系统重启 Dock 时自带它自己那套重排效果）
     private func pinToDockWithSuck(path: String, screenPoint: NSPoint) {
-        guard !DockPin.contains(appAtPath: path) else {
-            applyDockPin(path: path)
-            return
-        }
-        let metrics = launchpadMetrics(for: gridAreaSize)
-        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
         let screen = window?.screen ?? NSScreen.main
-        // 落点按坞里图标等距排布的规律先算出来，动画收到的位置就是它真正插进去的位置
         let landing = screen.flatMap { DockPin.landing(forDropX: screenPoint.x, on: $0) }
-        DockSuck.play(icon: IconStore.shared.icon(for: path),
-                      from: screenPoint, side: side,
-                      landing: landing?.center) { [weak self] in
-            self?.applyDockPin(path: path, insertAt: landing?.index)
-        }
+        applyDockPin(path: path, insertAt: landing?.index)
     }
 
     private func applyDockPin(path: String, insertAt index: Int? = nil) {
@@ -3493,26 +3482,6 @@ final class LaunchpadView: NSView {
             FileHandle.standardError.write(line.data(using: .utf8)!)
         }
         pinToDockWithSuck(path: path, screenPoint: NSPoint(x: x, y: zone.midY))
-    }
-
-    /// 仅用于验证：慢镜头演一遍「收进程序坞」的动画（不写配置、不动 Dock）
-    func debugPlayDockSuck(slow: Double = 1.0) {
-        guard let screen = window?.screen ?? NSScreen.main,
-              let zone = DockPin.dockZone(on: screen) else { return }
-        let windowFrame = window?.frame ?? screen.frame
-        let path = (model.slots.compactMap { slot -> String? in
-            if case .app(let p) = slot { return p }
-            return nil
-        }).first ?? "/System/Applications/Calculator.app"
-        let metrics = launchpadMetrics(for: gridAreaSize)
-        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
-        let from = NSPoint(x: windowFrame.midX, y: windowFrame.minY + 120)
-        DockSuck.play(icon: IconStore.shared.icon(for: path),
-                      from: from, side: side,
-                      duration: 0.30 * slow) {
-            FileHandle.standardError.write("[LPSUCK] landed\n".data(using: .utf8)!)
-        }
-        _ = zone
     }
 
     func debugShowUpdatePanel() {
