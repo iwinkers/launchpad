@@ -146,6 +146,10 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var dockMonitor: Any?
     /// 已经交给系统拖拽的那个 app 路径（交接后由 Dock 自己接收）
     private var systemDragPath: String?
+    /// 这次跟系统交接有没有真的起来
+    private var systemDragSessionBegan = false
+    /// 本次拖拽只交接一次
+    private var systemHandoffAttempted = false
 
     var searchTextField: NSTextField { searchBar.textField }
 
@@ -2323,11 +2327,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
             }
             // 指针一压到程序坞上，就把这次拖拽交给系统：
             // 之后由系统把 .app 递给 Dock，Dock 自己插入并播放它那套重排动画
-            if let slot = self.draggedSlot, case .app(let path) = slot,
-               let win = self.window,
-               DockPin.isPointInDock(win.convertPoint(toScreen: event.locationInWindow)) {
-                self.handOffToSystemDrag(path: path, event: event)
-                return nil
+            if self.attemptSystemHandoff(event: event) { return nil }
+            if let win = self.window, DockPin.isPointInDock(win.convertPoint(toScreen: event.locationInWindow)) {
+                lpLog("监视器：指针在坞区 slot=\(String(describing: self.draggedSlot))")
             }
             self.refreshDockHint(pointInWindow: event.locationInWindow)
             return event
@@ -2378,26 +2380,62 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     // MARK: 交给系统拖拽（程序坞原生接收）
 
-    /// 把正在进行的自定义拖拽换成系统级的文件拖拽。
-    /// 这样松手落在 Dock 上是 Dock 自己处理的：它插入图标、自己让位、自己播动画，
-    /// 和从访达把 app 拖进程序坞完全同一条路径。
-    private func handOffToSystemDrag(path: String, event: NSEvent) {
-        guard systemDragPath == nil, let win = window else { return }
+    /// 指针压到程序坞上时，把这次自定义拖拽换成一次真实的系统文件拖拽：
+    /// 由系统把 .app 交给 Dock，插入、让位、动画全是 Dock 自己的，和从访达拖进去一样
+    private func attemptSystemHandoff(event: NSEvent) -> Bool {
+        guard !systemHandoffAttempted, let win = window else { return false }
+        guard let slot = draggedSlot, case .app(let path) = slot else { return false }
+        let screenPoint = win.convertPoint(toScreen: event.locationInWindow)
+        guard DockPin.isPointInDock(screenPoint) else { return false }
+
+        systemHandoffAttempted = true
         systemDragPath = path
         hideDockHint()
         cancelEdgePageTurn()
         removeDockMonitor()
-        draggedSlot = nil
-        grid?.cancelDragState()
+        if let monitor = dragMonitor {
+            NSEvent.removeMonitor(monitor)
+            dragMonitor = nil
+        }
+        // 把拖拽从图标视图搬到窗口这边，保证屏幕上只剩我们一个幽灵
+        if dragGhost == nil, let grid, let taken = grid.takeOverActiveDrag() {
+            draggedSlot = taken.slot
+            showDragGhost(icon: taken.icon, size: taken.size, glass: false)
+        }
 
-        let metrics = launchpadMetrics(for: gridAreaSize)
-        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
+        let side = max(24, dragGhost?.frame.width ?? 64)
         let local = convert(event.locationInWindow, from: nil)
         let item = NSDraggingItem(pasteboardWriter: URL(fileURLWithPath: path) as NSURL)
         item.setDraggingFrame(NSRect(x: local.x - side / 2, y: local.y - side / 2,
                                     width: side, height: side),
                               contents: IconStore.shared.icon(for: path))
+        lpLog("handoff begin path=\(path) side=\(side) at=\(screenPoint)")
         beginDraggingSession(with: [item], event: event, source: self)
+        lpLog("handoff begin 返回 began=\(systemDragSessionBegan)")
+
+        // 系统没接住这次交接：退回老办法直接写 Dock 配置，至少图标要能固定上
+        if !systemDragSessionBegan {
+            guard let path = systemDragPath else { return true }
+            finishSystemHandoff(path: path, screenPoint: screenPoint, fallbackPin: true)
+        }
+        return true
+    }
+
+    /// 交接收尾：幽灵、缝、监视器全都清掉；需要时按老办法兜底固定
+    private func finishSystemHandoff(path: String, screenPoint: NSPoint, fallbackPin: Bool) {
+        dragGhost?.orderOut(nil)
+        dragGhost = nil
+        draggedSlot = nil
+        systemDragPath = nil
+        systemDragSessionBegan = false
+        systemHandoffAttempted = false
+        grid?.cancelDragState()
+        hideDockHint()
+        guard fallbackPin, DockPin.isPointInDock(screenPoint) else { return }
+        let screen = window?.screen ?? NSScreen.main
+        let landing = screen.flatMap { DockPin.landing(forDropX: screenPoint.x, on: $0) }
+        lpLog("兜底写配置 index=\(String(describing: landing?.index))")
+        applyDockPin(path: path, insertAt: landing?.index)
     }
 
     /// 松手落在程序坞里：固定这个应用，本次拖拽到此结束
@@ -2546,6 +2584,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
             if event.type == .leftMouseUp {
                 self.finishCrossPageDrag(pointInWindow: event.locationInWindow)
             } else {
+                if self.attemptSystemHandoff(event: event) { return nil }
                 self.updateDragGhost()
                 let slotID = self.draggedSlot?.id ?? ""
                 self.grid?.dragHighlight(at: event.locationInWindow, sourceID: slotID)
@@ -3934,19 +3973,36 @@ extension LaunchpadView {
         .every
     }
 
+    func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
+        systemDragSessionBegan = true
+        lpLog("系统拖拽已开始 at=\(screenPoint)")
+        // 系统有自己的拖拽影像了，我们那个幽灵得让开
+        dragGhost?.orderOut(nil)
+        dragGhost = nil
+    }
+
     func draggingSession(_ session: NSDraggingSession,
                          endedAt screenPoint: NSPoint,
                          operation: NSDragOperation) {
-        let path = systemDragPath
+        guard let path = systemDragPath else { return }
+        let inDock = DockPin.isPointInDock(screenPoint)
+        lpLog("系统拖拽结束 at=\(screenPoint) op=\(operation.rawValue) inDock=\(inDock)")
+        systemDragSessionBegan = false
         systemDragPath = nil
-        guard let path else { return }
-        // Dock 收到这份文件后自己会把它插进坞里，这里只补一句回执
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+        systemHandoffAttempted = false
+        dragGhost?.orderOut(nil)
+        dragGhost = nil
+        draggedSlot = nil
+        grid?.cancelDragState()
+        // Dock 收到文件后自己会插进去，这里只补一句话回执；它要是没接，就退回写配置
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self else { return }
             if DockPin.contains(appAtPath: path) {
+                lpLog("回执：坞里已有该 app")
                 self.flashDockHint("已添加到程序坞")
-            } else if DockPin.isPointInDock(screenPoint) {
-                self.flashDockHint("没落在图标栏，再拖一次")
+            } else if inDock {
+                lpLog("回执：坞里没有，兜底固定")
+                self.finishSystemHandoff(path: path, screenPoint: screenPoint, fallbackPin: true)
             }
         }
     }

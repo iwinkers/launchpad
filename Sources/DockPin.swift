@@ -3,6 +3,7 @@ import AppKit
 /// 把应用固定到系统程序坞（Dock）。
 /// 做法和 Finder 拖进 Dock 一样：往 com.apple.dock 的 persistent-apps 里补一条 file-tile，
 /// 然后重启 Dock 让它读新配置。
+
 enum DockPin {
 
     enum Result {
