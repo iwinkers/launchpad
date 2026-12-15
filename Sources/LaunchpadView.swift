@@ -73,9 +73,11 @@ final class LaunchpadView: NSView {
     private let glassVeil = GlassVeilView()
     private let settingsButton = TurnFeedbackButton()
     private let restartButton = TurnFeedbackButton()
+    private let undoButton = TurnFeedbackButton()
     /// 齿轮 / 重启按钮底下那层系统玻璃（macOS 26+）
     private var settingsGlass: NSView?
     private var restartGlass: NSView?
+    private var undoGlass: NSView?
     private var settingsPanel: SettingsPanelView?
     /// 更新提示卡片（发现新版本时出现，窗内自绘）
     private var updatePanel: UpdatePanel?
@@ -314,6 +316,21 @@ final class LaunchpadView: NSView {
         settingsButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.45).cgColor
         addSubview(settingsButton)
 
+        undoButton.isBordered = false
+        undoButton.bezelStyle = .regularSquare
+        undoButton.imagePosition = .imageOnly
+        undoButton.target = self
+        undoButton.action = #selector(undoLastOperation)
+        undoButton.toolTip = "回退上一步操作"
+        undoButton.installSymbol("arrow.uturn.backward", pointSize: 16, weight: .medium,
+                                 tint: NSColor.black.withAlphaComponent(0.62))
+        undoButton.wantsLayer = true
+        undoButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.42).cgColor
+        undoButton.layer?.cornerRadius = 20
+        undoButton.layer?.borderWidth = 0.9
+        undoButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.45).cgColor
+        addSubview(undoButton)
+
         restartButton.isBordered = false
         restartButton.bezelStyle = .regularSquare
         restartButton.image = NSImage(
@@ -344,6 +361,12 @@ final class LaunchpadView: NSView {
             addSubview(rg, positioned: .below, relativeTo: restartButton)
             restartGlass = rg
             GlassTuning.register(rg, .cornerButtons)
+            let ug = LiquidGlass.make(frame: undoButton.frame, radius: 20)
+            addSubview(ug, positioned: .below, relativeTo: undoButton)
+            undoGlass = ug
+            GlassTuning.register(ug, .cornerButtons)
+            undoButton.layer?.backgroundColor = NSColor.clear.cgColor
+            undoButton.layer?.borderWidth = 0
             settingsButton.layer?.backgroundColor = NSColor.clear.cgColor
             settingsButton.layer?.borderWidth = 0
             restartButton.layer?.backgroundColor = NSColor.clear.cgColor
@@ -511,6 +534,47 @@ final class LaunchpadView: NSView {
         }
     }
 
+    /// 没有可回退的历史时把按钮压暗
+    private func updateUndoButton() {
+        let enabled = model.canUndo
+        if undoButton.isEnabled != enabled { undoButton.isEnabled = enabled }
+        let base = isDark
+            ? NSColor.white.withAlphaComponent(0.96)
+            : NSColor.black.withAlphaComponent(0.82)
+        undoButton.setIconTint(enabled ? base : base.withAlphaComponent(0.30))
+        undoButton.alphaValue = enabled ? 1.0 : 0.72
+    }
+
+    @objc private func undoLastOperation() {
+        guard !isRestarting else { return }
+        closeSettings()
+        // 文件夹开着先收面板：回退可能让这个文件夹本身消失
+        if folderOverlay != nil { closeFolder() }
+        guard model.undo() else {
+            NSSound.beep()
+            updateUndoButton()
+            return
+        }
+        render(animated: true, direction: 0)
+        preloadIcons()
+        updateUndoButton()
+        if ProcessInfo.processInfo.environment["LP_UNDO_LOG"] == "1" {
+            FileHandle.standardError.write("[LPUNDO] 已回退，剩 \(model.undoDepth) 步\n".data(using: .utf8)!)
+        }
+    }
+
+    /// 仅用于自测：一次拖动后回退，看布局是否原样回来
+    func debugUndoProbe() {
+        guard model.slots.count > 2 else { return }
+        let before = model.slots.map(\.id)
+        let token = model.slots[0].id
+        model.drop(token: token, at: model.slots.count - 1, centerHit: false)
+        let moved = model.slots.map(\.id) != before
+        let ok = model.undo()
+        let restored = model.slots.map(\.id) == before
+        FileHandle.standardError.write("[LPUNDO] 拖动生效=\(moved) 回退成功=\(ok) 布局还原=\(restored) 条目 \(before.count) 保持=\(model.slots.count == before.count)\n".data(using: .utf8)!)
+    }
+
     @objc private func restartApp() {
         guard !isRestarting else { return }
         isRestarting = true
@@ -605,7 +669,7 @@ final class LaunchpadView: NSView {
         }
         guard let panel = settingsPanel else { return false }
         let local = convert(pointInWindow, from: nil)
-        if panel.frame.contains(local) || settingsButton.frame.contains(local) || restartButton.frame.contains(local) { return false }
+        if panel.frame.contains(local) || settingsButton.frame.contains(local) || restartButton.frame.contains(local) || undoButton.frame.contains(local) { return false }
         // 设置面板开着时点空白：只收设置面板，启动台留着
         closeSettings()
         return true
@@ -1009,6 +1073,14 @@ final class LaunchpadView: NSView {
             ? NSColor.white.withAlphaComponent(0.46)
             : NSColor.white.withAlphaComponent(0.80)).cgColor
 
+        if undoGlass == nil {
+            undoButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(dark ? 0.22 : 0.34).cgColor
+        }
+        undoButton.layer?.borderColor = (dark
+            ? NSColor.white.withAlphaComponent(0.46)
+            : NSColor.white.withAlphaComponent(0.80)).cgColor
+        updateUndoButton()
+
         settingsPanel?.applyTheme(dark: dark)
         folderOverlay?.applyTheme(dark: dark, transparency: folderGlassTransparency, blur: blurStrength)
         applyGlassTransparency()
@@ -1059,8 +1131,8 @@ final class LaunchpadView: NSView {
         let top: CGFloat = 30
         let searchWidth: CGFloat = 340
         let searchHeight: CGFloat = 40
-        // 搜索框 + 重启 + 设置 作为一个整体居中
-        let clusterWidth: CGFloat = searchWidth + 10 + 40 + 8 + 40
+        // 搜索框 + 回退 + 重启 + 设置 作为一个整体居中
+        let clusterWidth: CGFloat = searchWidth + 10 + 40 + 8 + 40 + 8 + 40
         searchBar.frame = NSRect(
             x: (bounds.width - clusterWidth) / 2,
             y: bounds.height - top - searchHeight,
@@ -1069,8 +1141,14 @@ final class LaunchpadView: NSView {
         )
 
         let buttonSize: CGFloat = 40
-        restartButton.frame = NSRect(
+        undoButton.frame = NSRect(
             x: searchBar.frame.maxX + 10,
+            y: searchBar.frame.minY,
+            width: buttonSize,
+            height: buttonSize
+        )
+        restartButton.frame = NSRect(
+            x: undoButton.frame.maxX + 8,
             y: searchBar.frame.minY,
             width: buttonSize,
             height: buttonSize
@@ -1083,6 +1161,7 @@ final class LaunchpadView: NSView {
         )
         restartGlass?.frame = restartButton.frame
         settingsGlass?.frame = settingsButton.frame
+        undoGlass?.frame = undoButton.frame
         if let panel = settingsPanel {
             layoutSettingsPanel(panel)
         }
@@ -1264,6 +1343,7 @@ final class LaunchpadView: NSView {
 
     func render(animated: Bool, direction: Int, duration: TimeInterval? = nil) {
         panelBackdropCache = nil
+        updateUndoButton()
         let t0 = CACurrentMediaTime()
         defer {
             let ms = (CACurrentMediaTime() - t0) * 1000
@@ -1990,6 +2070,7 @@ final class LaunchpadView: NSView {
         // 抖一下点到按钮边上，以前会被判成点空白，直接连启动台一起关掉
         if settingsButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
         if restartButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
+        if undoButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
         guard let hit = hitTestAtWindowPoint(pointInWindow) else { return true }
         // 格子里的一切都算图标：图标图、名字、以及两者之间的空隙。
         // 以前这里把「直接命中 IconItemView（也就是格子内空隙）」当成空白，

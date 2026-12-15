@@ -18,12 +18,24 @@ final class AppModel: ObservableObject {
     var onCloudApply: (() -> Void)?
     private let cloudStampKey = "LaunchpadLayoutCloudStamp"
     private var applyingRemote = false
+
+    // MARK: - 回退
+
+    /// 每一步真正改了布局的操作都压一版快照，点回退就还原上一版
+    private var undoStack: [[Slot]] = []
+    /// 最近一次落盘时的布局，用来判断这次 persist 是真的有变化
+    private var lastCommitted: [Slot] = []
+    private let undoLimit = 30
+
+    var canUndo: Bool { !undoStack.isEmpty }
+    var undoDepth: Int { undoStack.count }
     private var cloudWatcher: DispatchSourceFileSystemObject?
 
     static let defaultFolderName = "文件夹"
 
     init() {
         reload()
+        lastCommitted = slots
     }
 
     // MARK: 扫描
@@ -51,6 +63,9 @@ final class AppModel: ObservableObject {
         }
         pullOrPushCloud()
         persistLocal()
+        // 重新扫描后旧布局已经不可比对，历史作废
+        undoStack.removeAll()
+        lastCommitted = slots
     }
 
     private func merge(saved: [Slot], order: [String]) -> [Slot] {
@@ -100,11 +115,31 @@ final class AppModel: ObservableObject {
     }
 
     func persist() {
+        // 布局真的变了：先把变化前的那版存起来，回退时用
+        if !applyingRemote, lastCommitted != slots {
+            undoStack.append(lastCommitted)
+            if undoStack.count > undoLimit {
+                undoStack.removeFirst(undoStack.count - undoLimit)
+            }
+            lastCommitted = slots
+        }
         // 自测专用：跑拖拽/文件夹用例时不要污染真布局
         if ProcessInfo.processInfo.environment["LP_TEST_NO_PERSIST"] == "1" { return }
         persistLocal()
         guard !applyingRemote else { return }
         pushCloud()
+    }
+
+    /// 回退一步：把布局还原到上一次操作之前
+    @discardableResult
+    func undo() -> Bool {
+        guard let previous = undoStack.popLast() else { return false }
+        slots = previous
+        lastCommitted = previous
+        persistLocal()
+        guard !applyingRemote else { return true }
+        pushCloud()
+        return true
     }
 
     // MARK: - iCloud 同步
