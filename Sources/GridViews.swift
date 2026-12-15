@@ -1911,6 +1911,17 @@ final class TurnFeedbackButton: NSButton {
     }
 
     func playTurn() {
+        // turns == 0：不转，改做一下「按下去」的缩放回弹（电源这类不该转的图标用这个）
+        if turns == 0 {
+            let dip = CAKeyframeAnimation(keyPath: "transform.scale")
+            dip.values = [1.0, 0.80, 1.0]
+            dip.keyTimes = [0, 0.34, 1]
+            dip.duration = 0.26
+            dip.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.0, 0.2, 1.0)
+            iconLayer.removeAnimation(forKey: "turn")
+            iconLayer.add(dip, forKey: "turn")
+            return
+        }
         let spin = CABasicAnimation(keyPath: "transform.rotation.z")
         spin.fromValue = 0
         spin.toValue = turns * 2 * CGFloat.pi

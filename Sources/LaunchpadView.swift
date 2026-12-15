@@ -326,6 +326,8 @@ final class LaunchpadView: NSView {
         quitButton.toolTip = "退出启动台（不再常驻）"
         quitButton.installSymbol("power", pointSize: 16, weight: .semibold,
                                  tint: NSColor.black.withAlphaComponent(0.62))
+        // 电源图标不转：按下做一次缩放回弹就够了
+        quitButton.turns = 0
         quitButton.wantsLayer = true
         quitButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.42).cgColor
         quitButton.layer?.cornerRadius = 20
@@ -432,6 +434,12 @@ final class LaunchpadView: NSView {
         if ProcessInfo.processInfo.environment["LP_TEST_SETTINGS"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
                 self?.toggleSettings()
+            }
+        }
+
+        if ProcessInfo.processInfo.environment["LP_TEST_QUIT"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                self?.quitTapped()
             }
         }
     }
@@ -707,32 +715,52 @@ final class LaunchpadView: NSView {
         guard !isRestarting else { return }
         isRestarting = true
         quitButton.playTurn()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
             self?.quitApp()
         }
     }
 
-    /// 「退出启动台」：先收面板，整窗淡出后退出进程
+    /// 「退出启动台」：图标一颗颗往里收，面板整体缩一点再淡出，收完退出进程
     func quitApp() {
         closeSettings()
         guard let window else { NSApp.terminate(nil); return }
+        let curve = CAMediaTimingFunction(controlPoints: 0.40, 0.0, 0.20, 1.0)
+
+        if let grid {
+            for (index, item) in grid.allItemViews.enumerated() {
+                item.playStaggerOut(delay: Double(min(index, 28)) * 0.008,
+                                    duration: 0.22,
+                                    scale: 0.82)
+            }
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let zoom = CABasicAnimation(keyPath: "transform")
+        zoom.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+        zoom.toValue = NSValue(caTransform3D: CATransform3DMakeScale(0.94, 0.94, 1))
+        zoom.duration = 0.40
+        zoom.timingFunction = curve
+        layer?.add(zoom, forKey: "quitZoomOut")
+        CATransaction.commit()
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.18
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.40, 0.0, 0.20, 1.0)
+            ctx.duration = 0.40
+            ctx.timingFunction = curve
             window.animator().alphaValue = 0
         }, completionHandler: {
             NSApp.terminate(nil)
         })
         // 兜底：万一窗口动画没回调，也别赖着不走
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { NSApp.terminate(nil) }
     }
 
     private func layoutSettingsPanel(_ panel: SettingsPanelView) {
         let size = panel.intrinsicContentSize
         var x = settingsButton.frame.maxX - size.width
         x = max(16, min(x, bounds.width - 16 - size.width))
-        // 齿轮按钮上沿再往下让 26pt（原 10pt）：面板整体略微下移，顶部不至于顶着搜索框
-        let y = settingsButton.frame.minY - 42 - size.height
+        // 齿轮按钮上沿往下让 30pt：面板贴着按钮下方，不压搜索框
+        let y = settingsButton.frame.minY - 30 - size.height
         panel.frame = NSRect(x: x, y: max(16, y), width: size.width, height: size.height)
     }
 
@@ -1231,7 +1259,7 @@ final class LaunchpadView: NSView {
         let searchWidth: CGFloat = 340
         let searchHeight: CGFloat = 40
         // 退出 + 搜索框 + 回退 + 重启 + 设置 作为一个整体居中
-        let clusterWidth: CGFloat = 40 + 8 + searchWidth + 10 + 40 + 8 + 40 + 8 + 40
+        let clusterWidth: CGFloat = 40 + 16 + searchWidth + 10 + 40 + 8 + 40 + 8 + 40
         searchBar.frame = NSRect(
             x: (bounds.width - clusterWidth) / 2,
             y: bounds.height - top - searchHeight,
@@ -1241,7 +1269,7 @@ final class LaunchpadView: NSView {
 
         let buttonSize: CGFloat = 40
         quitButton.frame = NSRect(
-            x: searchBar.frame.minX - 8 - buttonSize,
+            x: searchBar.frame.minX - 16 - buttonSize,
             y: searchBar.frame.minY,
             width: buttonSize,
             height: buttonSize
