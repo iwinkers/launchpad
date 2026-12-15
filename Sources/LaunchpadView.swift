@@ -150,6 +150,12 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var systemDragSessionBegan = false
     /// 本次拖拽只交接一次
     private var systemHandoffAttempted = false
+    /// 系统拖拽收尾看门狗（endedAt 偶尔不来，用鼠标状态兜底）
+    private var systemDragWatchdog: DispatchWorkItem?
+    /// 系统拖拽的最后落点（看门狗兜底时用，别拿收尾那一刻的鼠标位置）
+    private var systemDragLastPoint: NSPoint = .zero
+    /// 拖拽期间临时压到程序坞下面，收尾时还原
+    private var savedWindowLevel: NSWindow.Level?
 
     var searchTextField: NSTextField { searchBar.textField }
 
@@ -2390,6 +2396,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
         systemHandoffAttempted = true
         systemDragPath = path
+        systemDragLastPoint = screenPoint
         hideDockHint()
         cancelEdgePageTurn()
         removeDockMonitor()
@@ -2413,16 +2420,20 @@ final class LaunchpadView: NSView, NSDraggingSource {
         beginDraggingSession(with: [item], event: event, source: self)
         lpLog("handoff begin 返回 began=\(systemDragSessionBegan)")
 
-        // 系统没接住这次交接：退回老办法直接写 Dock 配置，至少图标要能固定上
-        if !systemDragSessionBegan {
-            guard let path = systemDragPath else { return true }
-            finishSystemHandoff(path: path, screenPoint: screenPoint, fallbackPin: true)
+        // beginDraggingSession 是立刻返回的，willBeginAt 随后才到；
+        // 给一点宽限期再看：真没起来才退回老办法写配置（保证一定能固定上）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, !self.systemDragSessionBegan, let pending = self.systemDragPath else { return }
+            lpLog("系统拖拽没起来，兜底写配置")
+            self.finishSystemHandoff(path: pending, screenPoint: screenPoint, fallbackPin: true)
         }
+        startSystemDragWatchdog(path: path)
         return true
     }
 
     /// 交接收尾：幽灵、缝、监视器全都清掉；需要时按老办法兜底固定
     private func finishSystemHandoff(path: String, screenPoint: NSPoint, fallbackPin: Bool) {
+        restoreWindowLevel()
         dragGhost?.orderOut(nil)
         dragGhost = nil
         draggedSlot = nil
@@ -3975,18 +3986,40 @@ extension LaunchpadView {
 
     func draggingSession(_ session: NSDraggingSession, willBeginAt screenPoint: NSPoint) {
         systemDragSessionBegan = true
+        systemDragLastPoint = screenPoint
         lpLog("系统拖拽已开始 at=\(screenPoint)")
+        // 我们的面板是满屏窗口，层级又比程序坞高，会把拖拽全吃掉；
+        // 拖拽期间临时压到程序坞下面一层，落点才真的给到 Dock（别的窗口都还在下面，看不出来）
+        if let win = window {
+            savedWindowLevel = win.level
+            win.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) - 1)
+        }
         // 系统有自己的拖拽影像了，我们那个幽灵得让开
         dragGhost?.orderOut(nil)
         dragGhost = nil
     }
 
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        systemDragLastPoint = screenPoint
+    }
+
     func draggingSession(_ session: NSDraggingSession,
                          endedAt screenPoint: NSPoint,
                          operation: NSDragOperation) {
+        lpLog("endedAt 回调 at=\(screenPoint) op=\(operation.rawValue) path=\(systemDragPath ?? "nil")")
         guard let path = systemDragPath else { return }
+        settleSystemDrag(path: path, screenPoint: screenPoint)
+    }
+}
+
+extension LaunchpadView {
+
+    /// 系统的拖拽只负责把 .app 交给 Dock；收尾在这里统一做，只做一次
+    private func settleSystemDrag(path: String, screenPoint: NSPoint) {
+        guard systemDragPath == path else { return }
         let inDock = DockPin.isPointInDock(screenPoint)
-        lpLog("系统拖拽结束 at=\(screenPoint) op=\(operation.rawValue) inDock=\(inDock)")
+        lpLog("拖拽收尾 at=\(screenPoint) inDock=\(inDock)")
+        restoreWindowLevel()
         systemDragSessionBegan = false
         systemDragPath = nil
         systemHandoffAttempted = false
@@ -3994,16 +4027,37 @@ extension LaunchpadView {
         dragGhost = nil
         draggedSlot = nil
         grid?.cancelDragState()
-        // Dock 收到文件后自己会插进去，这里只补一句话回执；它要是没接，就退回写配置
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+        // Dock 收到文件后自己会把它插进坞里（插完才轮到它写配置，所以这里不能拿
+        // persistent-apps 判断成败，否则会把刚插好的图标再重启一遍 Dock 冲掉）
+        guard inDock else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self else { return }
-            if DockPin.contains(appAtPath: path) {
-                lpLog("回执：坞里已有该 app")
-                self.flashDockHint("已添加到程序坞")
-            } else if inDock {
-                lpLog("回执：坞里没有，兜底固定")
-                self.finishSystemHandoff(path: path, screenPoint: screenPoint, fallbackPin: true)
+            lpLog("回执：落点在坞里，交给 Dock（contains=\(DockPin.contains(appAtPath: path))）")
+            self.flashDockHint("已添加到程序坞")
+        }
+    }
+
+    /// 把面板的层级还原回原来那一层
+    private func restoreWindowLevel() {
+        guard let level = savedWindowLevel, let win = window else { return }
+        savedWindowLevel = nil
+        win.level = level
+    }
+
+    /// endedAt 不来的情况真出现过：每 0.15s 看一次鼠标是不是已经松开了
+    private func startSystemDragWatchdog(path: String) {
+        systemDragWatchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.systemDragPath == path else { return }
+            if NSEvent.pressedMouseButtons == 0 {
+                let point = self.systemDragLastPoint
+                lpLog("看门狗：鼠标已松开，收尾 at=\(point)")
+                self.settleSystemDrag(path: path, screenPoint: point)
+            } else {
+                self.startSystemDragWatchdog(path: path)
             }
         }
+        systemDragWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 }
