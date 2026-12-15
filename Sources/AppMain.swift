@@ -492,6 +492,12 @@ final class LaunchpadController: NSObject {
             }
         }
 
+        if ProcessInfo.processInfo.environment["LP_TEST_UNDO_ANIM"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+                self?.contentView.debugUndoAnimatedProbe()
+            }
+        }
+
         if ProcessInfo.processInfo.environment["LP_TEST_UNDO"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
                 self?.contentView.debugUndoProbe()

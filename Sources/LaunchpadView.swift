@@ -324,6 +324,8 @@ final class LaunchpadView: NSView {
         undoButton.toolTip = "回退上一步操作"
         undoButton.installSymbol("arrow.uturn.backward", pointSize: 16, weight: .medium,
                                  tint: NSColor.black.withAlphaComponent(0.62))
+        // 和重启/设置同一条按下旋转动画，方向反过来，读作「往回倒」
+        undoButton.turns = -1
         undoButton.wantsLayer = true
         undoButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.42).cgColor
         undoButton.layer?.cornerRadius = 20
@@ -538,6 +540,45 @@ final class LaunchpadView: NSView {
         }
     }
 
+    /// 拍一张图标区快照：回退时让它盖在上面淡出，形成「倒回去」的过渡
+    private func captureGridSnapshot() -> NSImageView? {
+        let rect = pagesContainer.bounds
+        guard rect.width > 1, rect.height > 1,
+              let rep = pagesContainer.bitmapImageRepForCachingDisplay(in: rect) else { return nil }
+        pagesContainer.cacheDisplay(in: rect, to: rep)
+        let image = NSImage(size: rect.size)
+        image.addRepresentation(rep)
+        let view = NSImageView(frame: rect)
+        view.image = image
+        view.imageScaling = .scaleAxesIndependently
+        view.wantsLayer = true
+        return view
+    }
+
+    /// 倒带动画：旧布局淡出，新布局从右侧 16pt 滑回原位
+    private func playUndoRewind(snapshot: NSImageView?) {
+        guard let grid else { return }
+        let target = grid.frame
+        grid.wantsLayer = true
+        if let snapshot { pagesContainer.addSubview(snapshot, positioned: .above, relativeTo: nil) }
+        grid.frame = target.offsetBy(dx: 16, dy: 0)
+        grid.alphaValue = 0
+        // 自测可放慢：LP_UNDO_ANIM_DURATION=3 用来抓中途帧
+        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.28
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = dur
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.52, 0.14, 1.0)
+            grid.animator().frame = target
+            grid.animator().alphaValue = 1
+            snapshot?.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            snapshot?.removeFromSuperview()
+            grid.alphaValue = 1
+            grid.frame = target
+            self?.pagesContainer.needsLayout = true
+        })
+    }
+
     /// 没有可回退的历史时把按钮压暗
     private func updateUndoButton() {
         let enabled = model.canUndo
@@ -551,19 +592,37 @@ final class LaunchpadView: NSView {
 
     @objc private func undoLastOperation() {
         guard !isRestarting else { return }
+        if ProcessInfo.processInfo.environment["LP_UNDO_LOG"] == "1" {
+            FileHandle.standardError.write("[LPUNDO] 进回退 设置面板=\(settingsPanel != nil) 文件夹=\(folderOverlay != nil) 页=\(page) 条目=\(model.slots.count)\n".data(using: .utf8)!)
+        }
+        undoButton.playTurn()
         closeSettings()
         // 文件夹开着先收面板：回退可能让这个文件夹本身消失
         if folderOverlay != nil { closeFolder() }
+        // 动手前先拍一张当前图标区，回退后让它淡出，读起来像「倒回去」
+        let snapshot = captureGridSnapshot()
         guard model.undo() else {
             NSSound.beep()
             updateUndoButton()
             return
         }
-        render(animated: true, direction: 0)
+        render(animated: false, direction: 0)
+        playUndoRewind(snapshot: snapshot)
         preloadIcons()
         updateUndoButton()
         if ProcessInfo.processInfo.environment["LP_UNDO_LOG"] == "1" {
             FileHandle.standardError.write("[LPUNDO] 已回退，剩 \(model.undoDepth) 步\n".data(using: .utf8)!)
+        }
+    }
+
+    /// 仅用于自测：走真实按钮路径演一遍倒带动画（配合 screencapture 抓中途帧）
+    func debugUndoAnimatedProbe() {
+        guard model.slots.count > 2 else { return }
+        let token = model.slots[0].id
+        model.drop(token: token, at: model.slots.count - 1, centerHit: false)
+        render(animated: false, direction: 0)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            self?.undoLastOperation()
         }
     }
 
