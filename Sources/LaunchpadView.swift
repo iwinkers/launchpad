@@ -47,7 +47,7 @@ enum Perf {
     }
 }
 
-final class LaunchpadView: NSView {
+final class LaunchpadView: NSView, NSDraggingSource {
     /// 翻页动画时长（秒）：整页横向滑动
     static let pageTurnDuration: TimeInterval = 0.78
     /// 拖拽中贴着边缘翻页的时长：比正常翻页利落一点，跟手的滑动只该有半秒
@@ -144,6 +144,8 @@ final class LaunchpadView: NSView {
     private var dockHintView: NSView?
     /// 拖拽全程监视：指针跑出窗口（去程序坞）也还能收到松手
     private var dockMonitor: Any?
+    /// 已经交给系统拖拽的那个 app 路径（交接后由 Dock 自己接收）
+    private var systemDragPath: String?
 
     var searchTextField: NSTextField { searchBar.textField }
 
@@ -2319,6 +2321,14 @@ final class LaunchpadView: NSView {
                 }
                 return event
             }
+            // 指针一压到程序坞上，就把这次拖拽交给系统：
+            // 之后由系统把 .app 递给 Dock，Dock 自己插入并播放它那套重排动画
+            if let slot = self.draggedSlot, case .app(let path) = slot,
+               let win = self.window,
+               DockPin.isPointInDock(win.convertPoint(toScreen: event.locationInWindow)) {
+                self.handOffToSystemDrag(path: path, event: event)
+                return nil
+            }
             self.refreshDockHint(pointInWindow: event.locationInWindow)
             return event
         }
@@ -2364,6 +2374,30 @@ final class LaunchpadView: NSView {
         }, completionHandler: {
             hint.removeFromSuperview()
         })
+    }
+
+    // MARK: 交给系统拖拽（程序坞原生接收）
+
+    /// 把正在进行的自定义拖拽换成系统级的文件拖拽。
+    /// 这样松手落在 Dock 上是 Dock 自己处理的：它插入图标、自己让位、自己播动画，
+    /// 和从访达把 app 拖进程序坞完全同一条路径。
+    private func handOffToSystemDrag(path: String, event: NSEvent) {
+        guard systemDragPath == nil, let win = window else { return }
+        systemDragPath = path
+        hideDockHint()
+        cancelEdgePageTurn()
+        removeDockMonitor()
+        draggedSlot = nil
+        grid?.cancelDragState()
+
+        let metrics = launchpadMetrics(for: gridAreaSize)
+        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
+        let local = convert(event.locationInWindow, from: nil)
+        let item = NSDraggingItem(pasteboardWriter: URL(fileURLWithPath: path) as NSURL)
+        item.setDraggingFrame(NSRect(x: local.x - side / 2, y: local.y - side / 2,
+                                    width: side, height: side),
+                              contents: IconStore.shared.icon(for: path))
+        beginDraggingSession(with: [item], event: event, source: self)
     }
 
     /// 松手落在程序坞里：固定这个应用，本次拖拽到此结束
@@ -3889,4 +3923,31 @@ final class LaunchpadView: NSView {
 /// 纯装饰遮罩：不参与点击，避免挡掉空白处的拖动和点按
 final class ScrimView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+// MARK: - 系统拖拽回执
+
+extension LaunchpadView {
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .every
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         endedAt screenPoint: NSPoint,
+                         operation: NSDragOperation) {
+        let path = systemDragPath
+        systemDragPath = nil
+        guard let path else { return }
+        // Dock 收到这份文件后自己会把它插进坞里，这里只补一句回执
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            if DockPin.contains(appAtPath: path) {
+                self.flashDockHint("已添加到程序坞")
+            } else if DockPin.isPointInDock(screenPoint) {
+                self.flashDockHint("没落在图标栏，再拖一次")
+            }
+        }
+    }
 }
