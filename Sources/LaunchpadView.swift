@@ -632,8 +632,9 @@ final class LaunchpadView: NSView {
         let base = isDark
             ? NSColor.white.withAlphaComponent(0.96)
             : NSColor.black.withAlphaComponent(0.82)
-        undoButton.setIconTint(enabled ? base : base.withAlphaComponent(0.30))
-        undoButton.alphaValue = enabled ? 1.0 : 0.72
+        // 不可用时也要看得见：只压到 45% 透明度的图标 + 0.86 整体，深色下不至于消失
+        undoButton.setIconTint(enabled ? base : base.withAlphaComponent(0.45))
+        undoButton.alphaValue = enabled ? 1.0 : 0.86
     }
 
     @objc private func undoLastOperation() {
@@ -1195,6 +1196,7 @@ final class LaunchpadView: NSView {
             : NSColor.black.withAlphaComponent(0.82)
         settingsButton.setIconTint(buttonTint)
         restartButton.setIconTint(buttonTint)
+        quitButton.setIconTint(buttonTint)
         if settingsGlass == nil {
             settingsButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(dark ? 0.22 : 0.34).cgColor
         }
