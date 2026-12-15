@@ -486,6 +486,12 @@ final class LaunchpadController: NSObject {
             }
         }
 
+        if ProcessInfo.processInfo.environment["LP_TEST_FOLDERDROP"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.contentView.debugFolderDropGuard()
+            }
+        }
+
         if ProcessInfo.processInfo.environment["LP_DUMP_CARD"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
                 self?.contentView.debugDumpCard()

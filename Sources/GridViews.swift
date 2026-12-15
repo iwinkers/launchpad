@@ -852,6 +852,17 @@ final class IconGridView: NSView {
         }
     }
 
+    /// 被拖的是文件夹、落点也是文件夹：两者不能互相吞并，一律按"排序"对待
+    private func combineAllowed(sourceID: String, targetLocal: Int) -> Bool {
+        guard slots.indices.contains(targetLocal) else { return false }
+        if case .folder = slots[targetLocal] {
+            if let source = slots.first(where: { $0.id == sourceID }) {
+                if case .folder = source { return false }
+            }
+        }
+        return true
+    }
+
     private func handleDragUpdate(_ windowPoint: NSPoint, sourceID: String, sourceIndex: Int) {
         guard let target = targetInfo(for: windowPoint), target.localIndex != sourceIndex else {
             clearHighlight()
@@ -859,7 +870,8 @@ final class IconGridView: NSView {
         }
         // 压着图标正中 = 要合成/并入文件夹：这时候绝不能让位，
         // 否则文件夹图标会从指针下滑走一格，用户就永远追不上它
-        if target.centerHit {
+        let centerHit = target.centerHit && combineAllowed(sourceID: sourceID, targetLocal: target.localIndex)
+        if centerHit {
             pendingGapWork?.cancel()
             pendingGapWork = nil
             pendingGapValue = nil
@@ -883,7 +895,7 @@ final class IconGridView: NSView {
         // 落在图标正中 = 松手合成文件夹，实时把提示切到"环"
         let local = target.localIndex
         if itemViews.indices.contains(local) {
-            itemViews[local].combineTarget = target.centerHit
+            itemViews[local].combineTarget = centerHit
         }
     }
 
@@ -901,7 +913,12 @@ final class IconGridView: NSView {
         clearHighlight()
         // 落点是自己：什么都不做
         if let target, target.localIndex == sourceIndex { return }
-        commitDrop(sourceID: sourceID, targetLocal: target?.localIndex, centerHit: target?.centerHit ?? false)
+        var centerHit = target?.centerHit ?? false
+        if let target, !combineAllowed(sourceID: sourceID, targetLocal: target.localIndex) {
+            // 文件夹拖到文件夹上：不合并，当普通排序落格
+            centerHit = false
+        }
+        commitDrop(sourceID: sourceID, targetLocal: target?.localIndex, centerHit: centerHit)
     }
 
     /// 统一的落库出口：token 必须是被拖动的那个 slot（之前误传成目标 slot，导致合并/排序全被"起点==终点"拦掉）
@@ -966,7 +983,8 @@ final class IconGridView: NSView {
         let target = targetInfo(for: windowPoint)
         clearHighlight()
         if let target {
-            onDropSlot?(sourceID, startIndexValue + target.localIndex, target.centerHit)
+            let centerHit = target.centerHit && combineAllowed(sourceID: sourceID, targetLocal: target.localIndex)
+            onDropSlot?(sourceID, startIndexValue + target.localIndex, centerHit)
         } else {
             onDropSlot?(sourceID, appendIndex, false)
         }

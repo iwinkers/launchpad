@@ -387,10 +387,7 @@ final class AppModel: ObservableObject {
                 slots.remove(at: sourceIndex)
                 persist()
                 return
-            case (.folder(let from), .folder(let into)):
-                mergeFolder(from.id, into: into.id)
-                persist()
-                return
+            // 文件夹之间不允许互相吞并：拖文件夹压到另一个文件夹上，按普通排序处理
             default:
                 break
             }
@@ -469,21 +466,6 @@ final class AppModel: ObservableObject {
         guard case .folder(var folder) = slots[index] else { return }
         if !folder.apps.contains(path) { folder.apps.append(path) }
         slots[index] = .folder(folder)
-    }
-
-    func mergeFolder(_ sourceID: UUID, into targetID: UUID) {
-        guard sourceID != targetID,
-              let sourceIndex = folderIndex(id: sourceID),
-              let targetIndex = folderIndex(id: targetID),
-              case .folder(var target) = slots[targetIndex],
-              case .folder(let source) = slots[sourceIndex] else { return }
-        for path in source.apps where !target.apps.contains(path) {
-            target.apps.append(path)
-        }
-        slots.remove(at: sourceIndex)
-        let newTargetIndex = sourceIndex < targetIndex ? targetIndex - 1 : targetIndex
-        slots[newTargetIndex] = .folder(target)
-        persist()
     }
 
     func removeFromFolder(_ folderID: UUID, path: String) {

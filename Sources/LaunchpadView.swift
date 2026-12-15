@@ -871,6 +871,43 @@ final class LaunchpadView: NSView {
         }
     }
 
+    /// 仅用于自测：验证「文件夹不能拖进另一个文件夹」以及「应用仍能拖进文件夹」
+    func debugFolderDropGuard() {
+        var folderIdx: [Int] = []
+        var appIdx: [Int] = []
+        for (i, slot) in model.slots.enumerated() {
+            if case .folder = slot { folderIdx.append(i) } else { appIdx.append(i) }
+        }
+        guard folderIdx.count >= 2 else {
+            FileHandle.standardError.write("[LPDROP] 文件夹不足 2 个，跳过（\(folderIdx.count)）\n".data(using: .utf8)!)
+            return
+        }
+        let a = folderIdx[0], b = folderIdx[1]
+        let idA = model.slots[a].id
+        let idB = model.slots[b].id
+        let countBefore = model.slots.count
+        model.drop(token: idA, at: b, centerHit: true)
+        let merged = !model.slots.contains { $0.id == idA }
+        let countAfter = model.slots.count
+        FileHandle.standardError.write("[LPDROP] 文件夹→文件夹: 合并=\(merged) 条目 \(countBefore)→\(countAfter) B仍在=\(model.slots.contains { $0.id == idB })\n".data(using: .utf8)!)
+
+        guard let appI = appIdx.first, let folderI = folderIdx.last else { return }
+        let appID = model.slots[appI].id
+        let folderID = model.slots[folderI].id
+        let appsBefore = model.folder(id: UUID(uuidString: "00000000-0000-0000-0000-000000000000") ?? UUID()) == nil ? -1 : -1
+        _ = appsBefore
+        let targetCountBefore = { () -> Int in
+            if case .folder(let f) = model.slots.first(where: { $0.id == folderID }) ?? .app("") { return f.apps.count }
+            return -1
+        }()
+        model.drop(token: appID, at: folderI, centerHit: true)
+        let targetCountAfter = { () -> Int in
+            if case .folder(let f) = model.slots.first(where: { $0.id == folderID }) ?? .app("") { return f.apps.count }
+            return -1
+        }()
+        FileHandle.standardError.write("[LPDROP] 应用→文件夹: 成员 \(targetCountBefore)→\(targetCountAfter) 应用图标已移出=\(!model.slots.contains { $0.id == appID })\n".data(using: .utf8)!)
+    }
+
     /// 系统浅色/深色切换（含"自动"定时切换）
     @objc private func systemAppearanceChanged() {
         DispatchQueue.main.async { [weak self] in
