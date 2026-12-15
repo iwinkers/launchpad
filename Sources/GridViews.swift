@@ -1371,7 +1371,6 @@ final class SettingsPanelView: NSView {
     var onTransparencyChange: ((Double) -> Void)?
     var onFolderTransparencyChange: ((Double) -> Void)?
     var onScrimChange: ((Double) -> Void)?
-    var onQuit: (() -> Void)?
 
     private let titleLabel = NSTextField(labelWithString: "外观")
     private let versionButton = NSButton(title: "", target: nil, action: nil)
@@ -1408,7 +1407,6 @@ final class SettingsPanelView: NSView {
     private var cloudTimer: Timer?
     private var cloudIsOK = false
     private var cloudDark = true
-    private let quitButton = NSButton(title: "退出启动台", target: nil, action: nil)
     /// 面板底材：macOS 26+ 是系统液态玻璃
     private var systemGlass: NSView?
     /// 玻璃上面那层薄霜：只为了让文字可读，太透会透出一堆图标
@@ -1493,7 +1491,9 @@ final class SettingsPanelView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: 360, height: 660) }
+    /// 面板高度按内容算：基础段 294 + 每根调参滑杆 46，再留给 iCloud 状态和提示行
+    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 38 + 16 }
+    override var intrinsicContentSize: NSSize { NSSize(width: 360, height: max(320, contentHeight)) }
 
     private func setup() {
         wantsLayer = true
@@ -1607,28 +1607,6 @@ final class SettingsPanelView: NSView {
             self?.refreshCloudStatus()
         }
 
-        // 系统按钮 + 系统图标，退出这种破坏性操作用红色描边提示
-        quitButton.bezelStyle = .rounded
-        quitButton.controlSize = .regular
-        quitButton.font = NSFont.systemFont(ofSize: 14)
-        quitButton.image = NSImage(systemSymbolName: "power", accessibilityDescription: "退出")
-        quitButton.imagePosition = .imageLeading
-        // 让图标贴着标题一起居中，而不是被顶到按钮最左边
-        quitButton.imageHugsTitle = true
-        quitButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        quitButton.target = self
-        quitButton.action = #selector(quitTapped)
-        quitButton.toolTip = "退出启动台（不再常驻）"
-        if #available(macOS 11.0, *) { quitButton.hasDestructiveAction = true }
-        // 退出是破坏性动作：系统圆角按钮不会自动变红，用富文本标题自己上红
-        quitButton.attributedTitle = NSAttributedString(
-            string: "退出启动台",
-            attributes: [
-                .foregroundColor: NSColor.systemRed,
-                .font: NSFont.systemFont(ofSize: 13)
-            ]
-        )
-        addSubview(quitButton)
     }
 
     override func layout() {
@@ -1667,7 +1645,6 @@ final class SettingsPanelView: NSView {
         cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: y - 4, width: 40, height: 22)
         cloudStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 48, height: 17)
         hintLabel.frame = NSRect(x: inset, y: y + 22, width: width, height: 16)
-        quitButton.frame = NSRect(x: inset, y: y + 42, width: width, height: 34)
     }
 
     @objc private func cloudSwitchChanged() {
@@ -1747,10 +1724,6 @@ final class SettingsPanelView: NSView {
 
     @objc private func versionTapped() {
         onCheckUpdate?()
-    }
-
-    @objc private func quitTapped() {
-        onQuit?()
     }
 
     @objc private func scrimChanged() {

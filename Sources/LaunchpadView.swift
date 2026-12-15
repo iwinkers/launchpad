@@ -74,10 +74,12 @@ final class LaunchpadView: NSView {
     private let settingsButton = TurnFeedbackButton()
     private let restartButton = TurnFeedbackButton()
     private let undoButton = TurnFeedbackButton()
+    private let quitButton = TurnFeedbackButton()
     /// 齿轮 / 重启按钮底下那层系统玻璃（macOS 26+）
     private var settingsGlass: NSView?
     private var restartGlass: NSView?
     private var undoGlass: NSView?
+    private var quitGlass: NSView?
     private var settingsPanel: SettingsPanelView?
     /// 更新提示卡片（发现新版本时出现，窗内自绘）
     private var updatePanel: UpdatePanel?
@@ -316,6 +318,21 @@ final class LaunchpadView: NSView {
         settingsButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.45).cgColor
         addSubview(settingsButton)
 
+        quitButton.isBordered = false
+        quitButton.bezelStyle = .regularSquare
+        quitButton.imagePosition = .imageOnly
+        quitButton.target = self
+        quitButton.action = #selector(quitTapped)
+        quitButton.toolTip = "退出启动台（不再常驻）"
+        quitButton.installSymbol("power", pointSize: 16, weight: .semibold,
+                                 tint: NSColor.black.withAlphaComponent(0.62))
+        quitButton.wantsLayer = true
+        quitButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.42).cgColor
+        quitButton.layer?.cornerRadius = 20
+        quitButton.layer?.borderWidth = 0.9
+        quitButton.layer?.borderColor = NSColor.white.withAlphaComponent(0.45).cgColor
+        addSubview(quitButton)
+
         undoButton.isBordered = false
         undoButton.bezelStyle = .regularSquare
         undoButton.imagePosition = .imageOnly
@@ -367,6 +384,12 @@ final class LaunchpadView: NSView {
             addSubview(ug, positioned: .below, relativeTo: undoButton)
             undoGlass = ug
             GlassTuning.register(ug, .cornerButtons)
+            let qg = LiquidGlass.make(frame: quitButton.frame, radius: 20)
+            addSubview(qg, positioned: .below, relativeTo: quitButton)
+            quitGlass = qg
+            GlassTuning.register(qg, .cornerButtons)
+            quitButton.layer?.backgroundColor = NSColor.clear.cgColor
+            quitButton.layer?.borderWidth = 0
             undoButton.layer?.backgroundColor = NSColor.clear.cgColor
             undoButton.layer?.borderWidth = 0
             settingsButton.layer?.backgroundColor = NSColor.clear.cgColor
@@ -454,9 +477,6 @@ final class LaunchpadView: NSView {
         }
         // 之前查到过新版：面板重建后仍然要把「有新版」显示出来
         if let note = updateNote { panel.setVersionNote(note) }
-        panel.onQuit = { [weak self] in
-            self?.quitApp()
-        }
         grid?.blocksHover = true
         grid?.cancelAllInteractions()
         addSubview(panel, positioned: .above, relativeTo: nil)
@@ -555,16 +575,16 @@ final class LaunchpadView: NSView {
         return view
     }
 
-    /// 倒带动画：旧布局淡出，新布局从右侧 16pt 滑回原位
+    /// 倒带动画：旧布局淡出，新布局从右侧 22pt 滑回原位
     private func playUndoRewind(snapshot: NSImageView?) {
         guard let grid else { return }
         let target = grid.frame
         grid.wantsLayer = true
         if let snapshot { pagesContainer.addSubview(snapshot, positioned: .above, relativeTo: nil) }
-        grid.frame = target.offsetBy(dx: 16, dy: 0)
+        grid.frame = target.offsetBy(dx: 22, dy: 0)
         grid.alphaValue = 0
         // 自测可放慢：LP_UNDO_ANIM_DURATION=3 用来抓中途帧
-        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.28
+        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.56
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = dur
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.52, 0.14, 1.0)
@@ -682,7 +702,17 @@ final class LaunchpadView: NSView {
         })
     }
 
-    /// 设置面板里的「退出启动台」：先收面板，整窗淡出后退出进程
+    /// 主面板搜索框左边的退出按钮：按钮自己转一圈，转完再整窗淡出退出
+    @objc private func quitTapped() {
+        guard !isRestarting else { return }
+        isRestarting = true
+        quitButton.playTurn()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) { [weak self] in
+            self?.quitApp()
+        }
+    }
+
+    /// 「退出启动台」：先收面板，整窗淡出后退出进程
     func quitApp() {
         closeSettings()
         guard let window else { NSApp.terminate(nil); return }
@@ -732,7 +762,7 @@ final class LaunchpadView: NSView {
         }
         guard let panel = settingsPanel else { return false }
         let local = convert(pointInWindow, from: nil)
-        if panel.frame.contains(local) || settingsButton.frame.contains(local) || restartButton.frame.contains(local) || undoButton.frame.contains(local) { return false }
+        if panel.frame.contains(local) || settingsButton.frame.contains(local) || restartButton.frame.contains(local) || undoButton.frame.contains(local) || quitButton.frame.contains(local) { return false }
         // 设置面板开着时点空白：只收设置面板，启动台留着
         closeSettings()
         return true
@@ -1142,6 +1172,12 @@ final class LaunchpadView: NSView {
         undoButton.layer?.borderColor = (dark
             ? NSColor.white.withAlphaComponent(0.46)
             : NSColor.white.withAlphaComponent(0.80)).cgColor
+        if quitGlass == nil {
+            quitButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(dark ? 0.22 : 0.34).cgColor
+        }
+        quitButton.layer?.borderColor = (dark
+            ? NSColor.white.withAlphaComponent(0.46)
+            : NSColor.white.withAlphaComponent(0.80)).cgColor
         updateUndoButton()
 
         settingsPanel?.applyTheme(dark: dark)
@@ -1194,8 +1230,8 @@ final class LaunchpadView: NSView {
         let top: CGFloat = 30
         let searchWidth: CGFloat = 340
         let searchHeight: CGFloat = 40
-        // 搜索框 + 回退 + 重启 + 设置 作为一个整体居中
-        let clusterWidth: CGFloat = searchWidth + 10 + 40 + 8 + 40 + 8 + 40
+        // 退出 + 搜索框 + 回退 + 重启 + 设置 作为一个整体居中
+        let clusterWidth: CGFloat = 40 + 8 + searchWidth + 10 + 40 + 8 + 40 + 8 + 40
         searchBar.frame = NSRect(
             x: (bounds.width - clusterWidth) / 2,
             y: bounds.height - top - searchHeight,
@@ -1204,6 +1240,12 @@ final class LaunchpadView: NSView {
         )
 
         let buttonSize: CGFloat = 40
+        quitButton.frame = NSRect(
+            x: searchBar.frame.minX - 8 - buttonSize,
+            y: searchBar.frame.minY,
+            width: buttonSize,
+            height: buttonSize
+        )
         undoButton.frame = NSRect(
             x: searchBar.frame.maxX + 10,
             y: searchBar.frame.minY,
@@ -1225,6 +1267,7 @@ final class LaunchpadView: NSView {
         restartGlass?.frame = restartButton.frame
         settingsGlass?.frame = settingsButton.frame
         undoGlass?.frame = undoButton.frame
+        quitGlass?.frame = quitButton.frame
         if let panel = settingsPanel {
             layoutSettingsPanel(panel)
         }
@@ -2134,6 +2177,7 @@ final class LaunchpadView: NSView {
         if settingsButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
         if restartButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
         if undoButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
+        if quitButton.frame.insetBy(dx: -12, dy: -12).contains(local) { return false }
         guard let hit = hitTestAtWindowPoint(pointInWindow) else { return true }
         // 格子里的一切都算图标：图标图、名字、以及两者之间的空隙。
         // 以前这里把「直接命中 IconItemView（也就是格子内空隙）」当成空白，
