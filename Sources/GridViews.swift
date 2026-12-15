@@ -1373,8 +1373,7 @@ final class SettingsPanelView: NSView {
     var onScrimChange: ((Double) -> Void)?
 
     private let titleLabel = NSTextField(labelWithString: "外观")
-    private let versionButton = NSButton(title: "", target: nil, action: nil)
-    /// 点版本号 = 立即检查更新（清单见 UpdateChecker）
+    /// 点「检查」按钮 = 立即检查更新（清单见 UpdateChecker）
     var onCheckUpdate: (() -> Void)?
     /// 需要临时显示的版本提示（检查中 / 已是最新 / 有新版）
     private var versionNote: String?
@@ -1521,17 +1520,6 @@ final class SettingsPanelView: NSView {
         titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         addSubview(titleLabel)
 
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        versionButton.isBordered = false
-        versionButton.bezelStyle = .regularSquare
-        versionButton.imagePosition = .noImage
-        versionButton.target = self
-        versionButton.action = #selector(versionTapped)
-        versionButton.toolTip = "点击检查更新"
-        versionButton.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
-        updateVersionTitle(short.isEmpty ? "" : "版本 \(short)")
-        addSubview(versionButton)
-
         themeCaption.font = NSFont.systemFont(ofSize: 14.5)
         addSubview(themeCaption)
 
@@ -1638,7 +1626,6 @@ final class SettingsPanelView: NSView {
         let inset: CGFloat = 18
         let width = bounds.width - inset * 2
         titleLabel.frame = NSRect(x: inset, y: 14, width: 200, height: 20)
-        versionButton.frame = NSRect(x: bounds.width - inset - 170, y: 14, width: 170, height: 20)
 
         themeCaption.frame = NSRect(x: inset, y: 46, width: 200, height: 18)
         themeControl.frame = NSRect(x: inset, y: 68, width: width, height: 26)
@@ -1704,29 +1691,6 @@ final class SettingsPanelView: NSView {
         scrimSlider.doubleValue = max(0, min(100, value))
     }
 
-    /// 版本号那一行：平时显示「版本 x.y.z」，检查/提示时临时换文案
-    private var versionText: String = ""
-    private var versionColor: NSColor = .secondaryLabelColor
-    private var rightAlignedParagraph: NSParagraphStyle {
-        let style = NSMutableParagraphStyle()
-        style.alignment = .right
-        return style
-    }
-
-    private func updateVersionTitle(_ text: String) {
-        versionText = text
-        versionButton.attributedTitle = NSAttributedString(
-            string: text,
-            attributes: [
-                .foregroundColor: versionColor,
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
-                .paragraphStyle: rightAlignedParagraph
-            ]
-        )
-        versionButton.sizeToFit()
-        versionButton.frame = NSRect(x: bounds.width - 18 - 170, y: 14, width: 170, height: 20)
-    }
-
     /// nil 表示恢复成「版本 x.y.z」
     func setVersionNote(_ note: String?) {
         versionNoteTimer?.invalidate()
@@ -1735,12 +1699,10 @@ final class SettingsPanelView: NSView {
         let idleText = short.isEmpty ? "—" : "当前版本 \(short)"
         if let note {
             versionNote = note
-            updateVersionTitle(note)
             updateStatus.stringValue = note
             updateButton.isEnabled = false
         } else {
             versionNote = nil
-            updateVersionTitle(short.isEmpty ? "" : "版本 \(short)")
             updateStatus.stringValue = idleText
             updateButton.isEnabled = true
         }
@@ -1752,10 +1714,6 @@ final class SettingsPanelView: NSView {
         versionNoteTimer = Timer.scheduledTimer(withTimeInterval: 2.2, repeats: false) { [weak self] _ in
             self?.setVersionNote(nil)
         }
-    }
-
-    @objc private func versionTapped() {
-        onCheckUpdate?()
     }
 
     @objc private func updateTapped() {
@@ -1812,8 +1770,6 @@ final class SettingsPanelView: NSView {
         let primary = dark ? NSColor.white.withAlphaComponent(0.98) : NSColor.black.withAlphaComponent(0.92)
         let secondary = dark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.74)
         let faint = dark ? NSColor.white.withAlphaComponent(0.58) : NSColor.black.withAlphaComponent(0.52)
-        versionColor = faint
-        updateVersionTitle(versionText)
         titleLabel.textColor = primary
         themeCaption.textColor = secondary
         labelsCaption.textColor = secondary
