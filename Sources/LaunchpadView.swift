@@ -2373,15 +2373,35 @@ final class LaunchpadView: NSView {
             removeDockMonitor()
         }
         guard case .app(let path) = slot, let win = window else { return false }
-        guard DockPin.isPointInDock(win.convertPoint(toScreen: point)) else { return false }
+        let screenPoint = win.convertPoint(toScreen: point)
+        guard DockPin.isPointInDock(screenPoint) else { return false }
         cancelEdgePageTurn()
         grid?.cancelDragState()
-        applyDockPin(path: path)
+        pinToDockWithSuck(path: path, screenPoint: screenPoint)
         return true
     }
 
-    private func applyDockPin(path: String) {
-        switch DockPin.pin(appAtPath: path) {
+    /// 拖到坞上松手：图标先一路缩小收进坞里，动画落地那一刻再真正写配置、重启 Dock，
+    /// 让新那枚图标正好接在淡出的位置上（Finder 拖进 Dock 是同一个观感）
+    private func pinToDockWithSuck(path: String, screenPoint: NSPoint) {
+        guard !DockPin.contains(appAtPath: path) else {
+            applyDockPin(path: path)
+            return
+        }
+        let metrics = launchpadMetrics(for: gridAreaSize)
+        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
+        let screen = window?.screen ?? NSScreen.main
+        // 落点按坞里图标等距排布的规律先算出来，动画收到的位置就是它真正插进去的位置
+        let landing = screen.flatMap { DockPin.landing(forDropX: screenPoint.x, on: $0) }
+        DockSuck.play(icon: IconStore.shared.icon(for: path),
+                      from: screenPoint, side: side,
+                      landing: landing?.center) { [weak self] in
+            self?.applyDockPin(path: path, insertAt: landing?.index)
+        }
+    }
+
+    private func applyDockPin(path: String, insertAt index: Int? = nil) {
+        switch DockPin.pin(appAtPath: path, insertAt: index) {
         case .pinned: flashDockHint("已固定到程序坞")
         case .already: flashDockHint("程序坞里已经有它了")
         case .failed(let message): flashDockHint("固定失败：\(message)")
@@ -2525,7 +2545,9 @@ final class LaunchpadView: NSView {
             dragGhost = nil
             grid?.cancelDragState()
             hideDockHint()
-            if case .app(let path) = slot { applyDockPin(path: path) }
+            if case .app(let path) = slot {
+                pinToDockWithSuck(path: path, screenPoint: win.convertPoint(toScreen: point))
+            }
             return
         }
         if let lift = liftOut {
@@ -3459,6 +3481,38 @@ final class LaunchpadView: NSView {
     /// 仅用于验证：显示「松手固定到程序坞」提示条，配合 LP_DUMP_CARD 截图
     func debugShowDockHint() {
         showDockHint()
+    }
+
+    /// 仅用于验证：走一遍真实的「拖到坞上松手」链路（会真的写配置、重启 Dock）
+    func debugDropToDock(path: String, dropX: CGFloat? = nil) {
+        guard let screen = window?.screen ?? NSScreen.main,
+              let zone = DockPin.dockZone(on: screen) else { return }
+        let x = dropX ?? zone.midX
+        if let landing = DockPin.landing(forDropX: x, on: screen) {
+            let line = "[LPSLOT] dropX=\(x) index=\(landing.index) center=\(landing.center)\n"
+            FileHandle.standardError.write(line.data(using: .utf8)!)
+        }
+        pinToDockWithSuck(path: path, screenPoint: NSPoint(x: x, y: zone.midY))
+    }
+
+    /// 仅用于验证：慢镜头演一遍「收进程序坞」的动画（不写配置、不动 Dock）
+    func debugPlayDockSuck(slow: Double = 1.0) {
+        guard let screen = window?.screen ?? NSScreen.main,
+              let zone = DockPin.dockZone(on: screen) else { return }
+        let windowFrame = window?.frame ?? screen.frame
+        let path = (model.slots.compactMap { slot -> String? in
+            if case .app(let p) = slot { return p }
+            return nil
+        }).first ?? "/System/Applications/Calculator.app"
+        let metrics = launchpadMetrics(for: gridAreaSize)
+        let side = metrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
+        let from = NSPoint(x: windowFrame.midX, y: windowFrame.minY + 120)
+        DockSuck.play(icon: IconStore.shared.icon(for: path),
+                      from: from, side: side,
+                      duration: 0.30 * slow) {
+            FileHandle.standardError.write("[LPSUCK] landed\n".data(using: .utf8)!)
+        }
+        _ = zone
     }
 
     func debugShowUpdatePanel() {

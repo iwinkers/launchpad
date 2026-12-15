@@ -48,8 +48,44 @@ enum DockPin {
         return false
     }
 
+    /// 这个 App 是否已经躺在 Dock 里了（动画前先问一句，省得白演一遍）
+    static func contains(appAtPath path: String) -> Bool {
+        let plist = readDockPlist() ?? [:]
+        let apps = plist["persistent-apps"] as? [[String: Any]] ?? []
+        let target = canonical(path)
+        return apps.contains { canonical(tilePath($0) ?? "") == target }
+    }
+
+    /// 坞里一枚图标的边长：坞条带里图标比条带略小（实测 100pt 条带 → 91pt 高、75pt 宽），
+    /// 用条带尺寸推比用 Dock 的 tilesize 准（放大/缩放都在里面了）
+    static func tileSide(inZone zone: NSRect) -> CGFloat {
+        let span = zone.width > zone.height ? zone.height : zone.width   // 底部坞看高度，侧边坞看宽度
+        guard span > 12 else { return 48 }
+        return max(20, min((span - 9) * 0.82, 170))
+    }
+
+    /// 用户把图标丢在坞里某个 x 上：按坞内一行图标等距排布的规律，
+    /// 算出它会插到第几枚、那一枚的中心落在哪里（动画就朝那儿收）
+    static func landing(forDropX x: CGFloat, on screen: NSScreen) -> (index: Int, center: NSPoint)? {
+        guard let zone = dockZone(on: screen),
+              zone.width > zone.height else { return nil }        // 侧边坞先按末尾插
+        let plist = readDockPlist() ?? [:]
+        let apps = plist["persistent-apps"] as? [[String: Any]] ?? []
+        let others = plist["persistent-others"] as? [[String: Any]] ?? []
+        let pitch = tileSide(inZone: zone)
+        guard pitch > 12 else { return nil }
+
+        // 整行居中：应用 + 其他 + 分隔条(约 33) + 废纸篓(约一个图标)
+        let rowWidth = CGFloat(apps.count + others.count) * pitch + 108
+        let startX = screen.frame.midX - rowWidth / 2
+        let raw = Int(((x - startX) / pitch).rounded())
+        let index = min(max(raw, 0), apps.count)
+        let center = NSPoint(x: startX + (CGFloat(index) + 0.5) * pitch, y: zone.midY)
+        return (index, center)
+    }
+
     /// 固定一个 .app：已经在 Dock 里就直接返回 .already
-    static func pin(appAtPath path: String) -> Result {
+    static func pin(appAtPath path: String, insertAt index: Int? = nil) -> Result {
         let url = URL(fileURLWithPath: path)
         let name = FileManager.default
             .displayName(atPath: path)
@@ -81,7 +117,7 @@ enum DockPin {
             "tile-type": "file-tile",
             "tile-data": tileData
         ]
-        apps.append(tile)
+        apps.insert(tile, at: min(max(index ?? apps.count, 0), apps.count))
         plist["persistent-apps"] = apps
 
         guard let data = try? PropertyListSerialization.data(fromPropertyList: plist,
@@ -227,5 +263,117 @@ final class DockHintView: NSView {
                 : NSColor.black.withAlphaComponent(0.08)).setStroke()
         path.lineWidth = 1
         path.stroke()
+    }
+}
+
+/// 拖进程序坞松手时的「收进坞里」动画。
+/// 观感和 Finder 把 App 拖到 Dock 上松手一致：图标一路缩小、落到坞里的落点，
+/// 末尾轻轻回弹一下再淡出，接上系统新加的那枚真实图标。
+enum DockSuck {
+
+    /// 演动画的那扇小窗得有人持有，不然一出门就被回收了
+    private static var stage: NSWindow?
+
+    static func play(icon: NSImage, from point: NSPoint, side: CGFloat,
+                     landing: NSPoint? = nil,
+                     duration: TimeInterval = 0.30,
+                     completion: @escaping () -> Void) {
+        let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) } ?? NSScreen.main
+        guard let screen, let zone = DockPin.dockZone(on: screen) else { completion(); return }
+
+        // Dock 贴在左右两侧时，图标横着收进去；贴在底部时竖着收
+        let sideways = zone.height > zone.width
+        let span = sideways ? zone.width : zone.height
+        guard span > 14 else { completion(); return }     // 自动隐藏的坞，没有能落的位置
+
+        let tile = DockPin.tileSide(inZone: zone)
+        let target = landing ?? (sideways ? NSPoint(x: zone.midX, y: point.y)
+                                          : NSPoint(x: point.x, y: zone.midY))
+
+        if ProcessInfo.processInfo.environment["LP_TEST_DOCKSUCK"] != nil {
+            let line = "[LPSUCK] zone=\(zone) tile=\(tile) side=\(side) from=\(point) to=\(target) dur=\(duration)\n"
+            FileHandle.standardError.write(line.data(using: .utf8)!)
+        }
+
+        let startRect = NSRect(x: point.x - side / 2, y: point.y - side / 2,
+                               width: side, height: side)
+        let endRect = NSRect(x: target.x - tile / 2, y: target.y - tile / 2,
+                             width: tile, height: tile)
+        let union = startRect.union(endRect).insetBy(dx: -30, dy: -30)
+
+        let window = NSWindow(contentRect: union,
+                              styleMask: [.borderless],
+                              backing: .buffered,
+                              defer: false,
+                              screen: screen)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.animations = [:]
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+        let host = NSView(frame: NSRect(origin: .zero, size: union.size))
+        host.wantsLayer = true
+        window.contentView = host
+        window.orderFrontRegardless()
+        stage = window
+
+        var proposed = NSRect(x: 0, y: 0, width: side, height: side)
+        guard let cgImage = icon.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
+              let hostLayer = host.layer else {
+            close()
+            completion()
+            return
+        }
+
+        let startCenter = CGPoint(x: point.x - union.minX, y: point.y - union.minY)
+        let endCenter = CGPoint(x: target.x - union.minX, y: target.y - union.minY)
+
+        let sprite = CALayer()
+        sprite.contents = cgImage
+        sprite.contentsGravity = .resizeAspect
+        sprite.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        sprite.bounds = CGRect(x: 0, y: 0, width: side, height: side)
+        sprite.position = startCenter
+        sprite.actions = ["position": NSNull(), "bounds": NSNull(), "opacity": NSNull()]
+        hostLayer.addSublayer(sprite)
+
+        let move = CABasicAnimation(keyPath: "position")
+        move.fromValue = NSValue(point: startCenter)
+        move.toValue = NSValue(point: endCenter)
+
+        // 缩到图标大小，末尾回弹一点点 —— 和 Dock 新增图标那一下的手感对上
+        let resize = CAKeyframeAnimation(keyPath: "bounds.size")
+        resize.values = [NSValue(size: CGSize(width: side, height: side)),
+                         NSValue(size: CGSize(width: tile * 1.06, height: tile * 1.06)),
+                         NSValue(size: CGSize(width: tile, height: tile))]
+        resize.keyTimes = [0, 0.82, 1]
+
+        let fade = CAKeyframeAnimation(keyPath: "opacity")
+        fade.values = [1.0, 1.0, 0.0]
+        fade.keyTimes = [0, 0.72, 1]
+
+        let curve = CAMediaTimingFunction(controlPoints: 0.24, 0.86, 0.28, 1.0)
+        for animation in [move as CAAnimation, resize, fade] {
+            animation.duration = duration
+            animation.timingFunction = curve
+            animation.fillMode = .forwards
+            animation.isRemovedOnCompletion = false
+        }
+        sprite.add(move, forKey: "suckMove")
+        sprite.add(resize, forKey: "suckResize")
+        sprite.add(fade, forKey: "suckFade")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            close()
+            completion()
+        }
+    }
+
+    private static func close() {
+        stage?.orderOut(nil)
+        stage = nil
     }
 }
