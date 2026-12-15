@@ -583,26 +583,44 @@ final class LaunchpadView: NSView {
         return view
     }
 
-    /// 倒带动画：旧布局淡出，新布局从右侧 22pt 滑回原位
+    /// 回退过渡：不做横向位移（滑来滑去会晕），旧布局原地轻轻退后淡出，新布局从 97.5% 收拢淡入
     private func playUndoRewind(snapshot: NSImageView?) {
         guard let grid else { return }
-        let target = grid.frame
         grid.wantsLayer = true
-        if let snapshot { pagesContainer.addSubview(snapshot, positioned: .above, relativeTo: nil) }
-        grid.frame = target.offsetBy(dx: 22, dy: 0)
+        if let snapshot {
+            snapshot.wantsLayer = true
+            pagesContainer.addSubview(snapshot, positioned: .above, relativeTo: nil)
+        }
         grid.alphaValue = 0
         // 自测可放慢：LP_UNDO_ANIM_DURATION=3 用来抓中途帧
-        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.85
+        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.52
+        let curve = CAMediaTimingFunction(controlPoints: 0.36, 0.0, 0.16, 1.0)
+
+        if let layer = grid.layer {
+            let grow = CABasicAnimation(keyPath: "transform.scale")
+            grow.fromValue = 0.975
+            grow.toValue = 1.0
+            grow.duration = dur
+            grow.timingFunction = curve
+            layer.add(grow, forKey: "undoGrow")
+        }
+        if let layer = snapshot?.layer {
+            let recede = CABasicAnimation(keyPath: "transform.scale")
+            recede.fromValue = 1.0
+            recede.toValue = 1.018
+            recede.duration = dur
+            recede.timingFunction = curve
+            layer.add(recede, forKey: "undoRecede")
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = dur
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.52, 0.14, 1.0)
-            grid.animator().frame = target
+            ctx.timingFunction = curve
             grid.animator().alphaValue = 1
             snapshot?.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
             snapshot?.removeFromSuperview()
             grid.alphaValue = 1
-            grid.frame = target
             self?.pagesContainer.needsLayout = true
         })
     }
