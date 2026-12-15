@@ -3785,6 +3785,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         guard folderOverlay == nil, let folder = model.folder(id: id) else { return }
         // 窗口不是 key 时，点内页图标的第一下会被 AppKit 吞掉，看起来就是「点不开」
         window?.makeKey()
+        // 顶栏在文件夹展开时只是摆着看：把搜索框的焦点和光标收掉，别让它还能输入
+        searchBar.endCaret()
+        if window?.firstResponder is NSTextView { window?.makeFirstResponder(nil) }
         let mainMetrics = launchpadMetrics(for: gridAreaSize)
         let iconSide = mainMetrics.cellWidth * (showsAppLabels ? 0.46 : 0.62)
         let key = FolderPanelView.signature(
@@ -3905,9 +3908,11 @@ final class LaunchpadView: NSView, NSDraggingSource {
         }
     }
 
-    /// 文件夹展开时主面板（网格/搜索/按钮/页码点）整体隐去，只留背景与文件夹面板
+    /// 文件夹展开时只把主网格（含页码点）淡出；
+    /// 顶栏那几个（搜索框、刷新、齿轮、电源、回退）保持原样显示——
+    /// 它们本来就被文件夹面板整块盖住、点不到，跟着淡出只会剩下空玻璃圈，看着像坏了
     private func setChromeBehindFolder(hidden: Bool) {
-        let views: [NSView] = [pagesContainer, searchBar, restartButton, settingsButton]
+        let views: [NSView] = [pagesContainer]
         let target: CGFloat = hidden ? 0 : 1
         // 展开时主网格不能立刻消失：让它先在面板底下待一会儿，等面板长大了再淡出，
         // 这样才有「面板从图标里长出来、盖住主面板」的连续感（对齐系统启动台）
