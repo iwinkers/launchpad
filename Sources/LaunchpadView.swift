@@ -592,7 +592,7 @@ final class LaunchpadView: NSView {
         grid.frame = target.offsetBy(dx: 22, dy: 0)
         grid.alphaValue = 0
         // 自测可放慢：LP_UNDO_ANIM_DURATION=3 用来抓中途帧
-        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.56
+        let dur = Double(ProcessInfo.processInfo.environment["LP_UNDO_ANIM_DURATION"] ?? "") ?? 0.85
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = dur
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.24, 0.52, 0.14, 1.0)
@@ -759,8 +759,8 @@ final class LaunchpadView: NSView {
         let size = panel.intrinsicContentSize
         var x = settingsButton.frame.maxX - size.width
         x = max(16, min(x, bounds.width - 16 - size.width))
-        // 齿轮按钮上沿往下让 30pt：面板贴着按钮下方，不压搜索框
-        let y = settingsButton.frame.minY - 30 - size.height
+        // 齿轮按钮上沿往下让 24pt：面板贴着按钮下方，不压搜索框
+        let y = settingsButton.frame.minY - 24 - size.height
         panel.frame = NSRect(x: x, y: max(16, y), width: size.width, height: size.height)
     }
 

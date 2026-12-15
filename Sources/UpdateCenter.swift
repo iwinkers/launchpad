@@ -47,8 +47,8 @@ final class UpdateChecker {
 
     private let lastCheckKey = "LaunchpadLastUpdateCheck"
     private let manifestURLKey = "LaunchpadUpdateManifestURL"
-    /// 自动检查的节流：6 小时内只查一次，手动点「检查更新」不受限
-    private let autoInterval: TimeInterval = 6 * 3600
+    /// 自动检查的节流：半小时内只查一次（启动时若刚查过就不再打扰），手动点「检查更新」不受限
+    private let autoInterval: TimeInterval = 30 * 60
     private var running = false
 
     static var currentVersion: String {
@@ -305,6 +305,8 @@ final class UpdatePanel: NSView {
     var onLater: (() -> Void)?
 
     private var backdrop: NSView = NSView()
+    /// 玻璃上面一层薄霜：卡片浮在图标上，不加这层字会被图标吃掉
+    private let veil = NSView()
     private let titleLabel = NSTextField(labelWithString: "")
     private let versionLabel = NSTextField(labelWithString: "")
     private let notesLabel = NSTextField(wrappingLabelWithString: "")
@@ -339,6 +341,13 @@ final class UpdatePanel: NSView {
         backdrop = LiquidGlass.make(frame: bounds, radius: 18, material: .popover, blending: .withinWindow)
         addSubview(backdrop)
         GlassTuning.register(backdrop, .promptBox)
+
+        veil.wantsLayer = true
+        veil.layer?.cornerRadius = 18
+        veil.layer?.cornerCurve = .continuous
+        veil.layer?.masksToBounds = true
+        addSubview(veil)
+        refreshVeil()
 
         titleLabel.stringValue = "发现新版本 \(manifest.versionText)"
         titleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
@@ -383,9 +392,23 @@ final class UpdatePanel: NSView {
         addSubview(laterButton)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshVeil()
+    }
+
+    /// 浅色压白、深色压黑，只为了让标题和说明压得住底下的图标
+    private func refreshVeil() {
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        veil.layer?.backgroundColor = (dark
+            ? NSColor.black.withAlphaComponent(0.34)
+            : NSColor.white.withAlphaComponent(0.58)).cgColor
+    }
+
     override func layout() {
         super.layout()
         backdrop.frame = bounds
+        veil.frame = bounds
         let inset: CGFloat = 20
         let width = bounds.width - inset * 2
         titleLabel.frame = NSRect(x: inset, y: 18, width: width, height: 20)
