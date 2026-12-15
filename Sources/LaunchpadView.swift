@@ -3278,6 +3278,8 @@ final class LaunchpadView: NSView {
 
     func presentUpdatePanel(_ manifest: UpdateManifest) {
         dismissUpdatePanel()
+        // 设置面板开着就挡住卡片，先收起来，卡片单独浮在图标上
+        closeSettings()
         let panel = UpdatePanel(manifest: manifest)
         panel.onLater = { [weak self] in self?.dismissUpdatePanel() }
         panel.onInstall = { [weak panel] in

@@ -299,7 +299,7 @@ final class UpdateChecker {
 // MARK: - 更新提示卡片（窗内自绘，不用 NSAlert）
 
 final class UpdatePanel: NSView {
-    static let panelSize = NSSize(width: 420, height: 188)
+    static let panelSize = NSSize(width: 420, height: 186)
 
     var onInstall: (() -> Void)?
     var onLater: (() -> Void)?
@@ -401,8 +401,12 @@ final class UpdatePanel: NSView {
     private func refreshVeil() {
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         veil.layer?.backgroundColor = (dark
-            ? NSColor.black.withAlphaComponent(0.34)
-            : NSColor.white.withAlphaComponent(0.58)).cgColor
+            ? NSColor(calibratedWhite: 0.10, alpha: 0.72)
+            : NSColor.white.withAlphaComponent(0.92)).cgColor
+        layer?.borderWidth = 0.8
+        layer?.borderColor = (dark
+            ? NSColor.white.withAlphaComponent(0.18)
+            : NSColor.white.withAlphaComponent(0.90)).cgColor
     }
 
     override func layout() {
@@ -411,12 +415,12 @@ final class UpdatePanel: NSView {
         veil.frame = bounds
         let inset: CGFloat = 20
         let width = bounds.width - inset * 2
-        titleLabel.frame = NSRect(x: inset, y: 18, width: width, height: 20)
-        versionLabel.frame = NSRect(x: inset, y: 42, width: width, height: 16)
-        notesLabel.frame = NSRect(x: inset, y: 66, width: width, height: 44)
-        statusLabel.frame = NSRect(x: inset, y: 110, width: width, height: 16)
-        installButton.frame = NSRect(x: bounds.width - inset - 108, y: 140, width: 108, height: 30)
-        laterButton.frame = NSRect(x: installButton.frame.minX - 10 - 74, y: 140, width: 74, height: 30)
+        titleLabel.frame = NSRect(x: inset, y: 20, width: width, height: 20)
+        versionLabel.frame = NSRect(x: inset, y: 46, width: width, height: 16)
+        notesLabel.frame = NSRect(x: inset, y: 72, width: width, height: 46)
+        statusLabel.frame = NSRect(x: inset, y: 120, width: width, height: 16)
+        installButton.frame = NSRect(x: bounds.width - inset - 108, y: 138, width: 108, height: 30)
+        laterButton.frame = NSRect(x: installButton.frame.minX - 10 - 74, y: 138, width: 74, height: 30)
     }
 
     /// 下载/安装过程中的状态文案，顺便把按钮锁住
