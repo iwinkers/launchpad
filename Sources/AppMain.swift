@@ -342,6 +342,12 @@ final class LaunchpadController: NSObject {
             }
         }
 
+        if ProcessInfo.processInfo.environment["LP_TEST_DOCKHINT"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                self?.contentView.debugShowDockHint()
+            }
+        }
+
         if ProcessInfo.processInfo.environment["LP_DUMP_SETTINGS"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 self?.contentView.debugDumpSettingsPanel()

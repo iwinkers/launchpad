@@ -140,6 +140,10 @@ final class LaunchpadView: NSView {
     private var liftOut: (folderID: UUID, path: String)?
     /// 接管 mouseDragged / mouseUp 的本地监视器
     private var dragMonitor: Any?
+    /// 拖到程序坞上方时的提示条
+    private var dockHintView: NSView?
+    /// 拖拽全程监视：指针跑出窗口（去程序坞）也还能收到松手
+    private var dockMonitor: Any?
 
     var searchTextField: NSTextField { searchBar.textField }
 
@@ -1472,6 +1476,8 @@ final class LaunchpadView: NSView {
         view.onOpen = { [weak self] slot in self?.open(slot: slot) }
         view.onDropSlot = { [weak self, weak view] token, index, center in
             guard let self else { return }
+            self.hideDockHint()
+            self.removeDockMonitor()
             guard index >= 0, !token.isEmpty else { return }
             let dropPoint = view?.lastDropWindowPoint
             let draggedPath: String?? = {
@@ -1491,6 +1497,9 @@ final class LaunchpadView: NSView {
         view.blankMenuProvider = { [weak self] in self?.blankMenu() }
         view.onDragMove = { [weak self] slot, point in
             self?.handleDragMove(slot: slot, pointInWindow: point)
+        }
+        view.onDropOutside = { [weak self] slot, point in
+            self?.handleDockDrop(slot: slot, pointInWindow: point) ?? false
         }
         return view
     }
@@ -2288,8 +2297,118 @@ final class LaunchpadView: NSView {
 
     private func handleDragMove(slot: Slot, pointInWindow: NSPoint) {
         draggedSlot = slot
+        installDockMonitorIfNeeded()
+        refreshDockHint(pointInWindow: pointInWindow)
         scheduleEdgePageTurn(pointInWindow: pointInWindow)
     }
+
+    /// 图标视图只在窗口里收得到事件，指针拖到窗口外的程序坞上就没人管了；
+    /// 这里挂一个本地监视器专门盯这一段，松手时按程序坞处理
+    private func installDockMonitorIfNeeded() {
+        guard dockMonitor == nil else { return }
+        dockMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .leftMouseUp {
+                self.removeDockMonitor()
+                let point = event.locationInWindow
+                guard let slot = self.draggedSlot, let win = self.window else { return event }
+                if DockPin.isPointInDock(win.convertPoint(toScreen: point)) {
+                    self.handleDockDrop(slot: slot, pointInWindow: point)
+                    self.cancelCrossPageDrag()
+                    return nil
+                }
+                return event
+            }
+            self.refreshDockHint(pointInWindow: event.locationInWindow)
+            return event
+        }
+    }
+
+    private func removeDockMonitor() {
+        guard let monitor = dockMonitor else { return }
+        NSEvent.removeMonitor(monitor)
+        dockMonitor = nil
+    }
+
+    // MARK: 拖到程序坞 = 固定
+
+    /// 指针压到程序坞上方就提示「松手固定」，离开就收起
+    private func refreshDockHint(pointInWindow point: NSPoint) {
+        guard let screenPoint = window?.convertPoint(toScreen: point) else { hideDockHint(); return }
+        if DockPin.isPointInDock(screenPoint) {
+            showDockHint()
+        } else {
+            hideDockHint()
+        }
+    }
+
+    private func showDockHint() {
+        guard dockHintView == nil else { return }
+        let hint = DockHintView(text: "松手固定到程序坞")
+        addSubview(hint, positioned: .above, relativeTo: nil)
+        dockHintView = hint
+        hint.setFrameOrigin(NSPoint(x: (bounds.width - hint.frame.width) / 2, y: 34))
+        hint.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            hint.animator().alphaValue = 1
+        }
+    }
+
+    private func hideDockHint() {
+        guard let hint = dockHintView else { return }
+        dockHintView = nil
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.12
+            hint.animator().alphaValue = 0
+        }, completionHandler: {
+            hint.removeFromSuperview()
+        })
+    }
+
+    /// 松手落在程序坞里：固定这个应用，本次拖拽到此结束
+    private func handleDockDrop(slot: Slot, pointInWindow point: NSPoint) -> Bool {
+        defer {
+            hideDockHint()
+            removeDockMonitor()
+        }
+        guard case .app(let path) = slot, let win = window else { return false }
+        guard DockPin.isPointInDock(win.convertPoint(toScreen: point)) else { return false }
+        cancelEdgePageTurn()
+        grid?.cancelDragState()
+        applyDockPin(path: path)
+        return true
+    }
+
+    private func applyDockPin(path: String) {
+        switch DockPin.pin(appAtPath: path) {
+        case .pinned: flashDockHint("已固定到程序坞")
+        case .already: flashDockHint("程序坞里已经有它了")
+        case .failed(let message): flashDockHint("固定失败：\(message)")
+        }
+    }
+
+    /// 固定结果闪一下就走
+    private func flashDockHint(_ text: String) {
+        hideDockHint()
+        let hint = DockHintView(text: text)
+        addSubview(hint, positioned: .above, relativeTo: nil)
+        hint.setFrameOrigin(NSPoint(x: (bounds.width - hint.frame.width) / 2, y: 34))
+        hint.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            hint.animator().alphaValue = 1
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.25
+                hint.animator().alphaValue = 0
+            }, completionHandler: {
+                hint.removeFromSuperview()
+            })
+        }
+    }
+
 
     /// 指针进到左右边缘带里并停住一小会儿 → 翻到相邻页；离开就取消
     private func scheduleEdgePageTurn(pointInWindow point: NSPoint) {
@@ -2395,6 +2514,20 @@ final class LaunchpadView: NSView {
 
     private func finishCrossPageDrag(pointInWindow point: NSPoint) {
         cancelEdgePageTurn()
+        if let slot = draggedSlot, let win = window,
+           DockPin.isPointInDock(win.convertPoint(toScreen: point)) {
+            draggedSlot = nil
+            if let monitor = dragMonitor {
+                NSEvent.removeMonitor(monitor)
+                dragMonitor = nil
+            }
+            dragGhost?.orderOut(nil)
+            dragGhost = nil
+            grid?.cancelDragState()
+            hideDockHint()
+            if case .app(let path) = slot { applyDockPin(path: path) }
+            return
+        }
         if let lift = liftOut {
             liftOut = nil
             if let monitor = dragMonitor {
@@ -2475,6 +2608,8 @@ final class LaunchpadView: NSView {
     /// 窗口收起 / 重开时兜底：不能留着手上的幽灵和监视器
     func cancelCrossPageDrag() {
         cancelEdgePageTurn()
+        hideDockHint()
+        removeDockMonitor()
         if let monitor = dragMonitor {
             NSEvent.removeMonitor(monitor)
             dragMonitor = nil
@@ -3321,6 +3456,11 @@ final class LaunchpadView: NSView {
     var hasOpenUpdatePanel: Bool { updatePanel != nil }
 
     /// 仅用于验证：直接用假清单把卡片弹出来（不联网、不覆盖安装）
+    /// 仅用于验证：显示「松手固定到程序坞」提示条，配合 LP_DUMP_CARD 截图
+    func debugShowDockHint() {
+        showDockHint()
+    }
+
     func debugShowUpdatePanel() {
         presentUpdatePanel(UpdateManifest(version: "9.9.9",
                                           build: 999,
