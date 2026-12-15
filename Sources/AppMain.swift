@@ -176,6 +176,11 @@ final class LaunchpadController: NSObject {
             // 另一台机器改了布局：直接重排当前页
             view?.reloadData()
         }
+        model.onAppsChanged = { [weak view] in
+            // 装了/删了 App：不用 ⌘R，界面自己跟上来
+            view?.handleAppsDirectoryChange()
+        }
+        model.startWatchingAppRoots()
         host.addSubview(view)
         window.contentView = host
 
@@ -360,6 +365,15 @@ final class LaunchpadController: NSObject {
         if ProcessInfo.processInfo.environment["LP_DUMP_SETTINGS"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
                 self?.contentView.debugDumpSettingsPanel()
+            }
+        }
+
+        // 仅用于验证：LP_TEST_LOGIN=1 开自启 / =0 关自启，结果写进日志
+        if let raw = ProcessInfo.processInfo.environment["LP_TEST_LOGIN"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let want = raw != "0"
+                let ok = LoginItem.setEnabled(want)
+                lpLog("测试登录项 set=\(want) 生效=\(ok) agent文件=\(FileManager.default.fileExists(atPath: LoginItem.agentURL.path))")
             }
         }
 
@@ -1234,12 +1248,42 @@ final class LaunchpadController: NSObject {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: LaunchpadController?
 
+    /// 用户主动打开的事件比 applicationDidFinishLaunching 还早，先记下来
+    private var pendingOpen = false
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 图标由 Assets.car 原生按外观渲染；启动时把旧版留下的自定义图标和守护进程清掉
         IconLegacyCleanup.runIfNeeded()
         let controller = LaunchpadController()
         self.controller = controller
-        // 双击启动时直接展开启动台
+        // 登录项自启发生在开机后不久，而且那时 Finder 还是前台：这种启动静默驻留，
+        // 等热键或 Dock 点击再展开；平时用户双击打开则照旧直接展开。
+        let launchedAtLogin = ProcessInfo.processInfo.systemUptime < 180 && !NSApp.isActive
+        if launchedAtLogin {
+            pendingOpen = true
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                controller.show()
+            }
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard pendingOpen else { return }
+        pendingOpen = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.controller?.show()
+        }
+    }
+
+    /// 只有用户主动打开（访达/Dock 双击、open）才会收到「打开应用」Apple 事件；
+    /// 登录项自启时没有这个事件，那就静默驻留在后台，别把面板弹到桌面上。
+    @objc func handleOpenApplicationEvent(_ event: NSAppleEventDescriptor,
+                                         withReply reply: NSAppleEventDescriptor) {
+        guard let controller else {
+            pendingOpen = true
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
             controller.show()
         }
@@ -1276,6 +1320,12 @@ struct LaunchpadMain {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.delegate = delegate
+        // 必须在 run() 之前挂上：「打开应用」事件可能早于 didFinishLaunching 就送达
+        NSAppleEventManager.shared().setEventHandler(
+            delegate,
+            andSelector: #selector(AppDelegate.handleOpenApplicationEvent(_:withReply:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEOpenApplication))
         app.run()
     }
 }

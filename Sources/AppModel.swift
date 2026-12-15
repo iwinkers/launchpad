@@ -16,6 +16,15 @@ final class AppModel: ObservableObject {
 
     /// 云端布局被套用后回调（用来刷新界面）
     var onCloudApply: (() -> Void)?
+    /// 应用目录（/Applications 等）有增删后回调：新装的 App 不用手动重扫就能出现
+    var onAppsChanged: (() -> Void)?
+
+    // MARK: - 监听应用目录
+
+    /// 每个扫描根目录挂一个文件系统事件源，装/删 App 立刻知道
+    private var rootWatches: [String: DispatchSourceFileSystemObject] = [:]
+    /// 去抖：装一个 App 会连着触发好几次事件
+    private var rescanWork: DispatchWorkItem?
     private let cloudStampKey = "LaunchpadLayoutCloudStamp"
     private var applyingRemote = false
 
@@ -39,6 +48,42 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: 扫描
+
+    /// 开始盯着应用目录；调用一次即可（重复调用不会重复挂）
+    func startWatchingAppRoots() {
+        for root in AppScanner.searchRoots { watch(root) }
+    }
+
+    private func watch(_ path: String) {
+        guard rootWatches[path] == nil else { return }
+        let fd = open(path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: fd,
+            eventMask: [.write, .rename, .delete],
+            queue: .main
+        )
+        source.setEventHandler { [weak self] in self?.scheduleRescan() }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        rootWatches[path] = source
+    }
+
+    private func scheduleRescan() {
+        rescanWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let before = self.scanOrder
+            self.reload()
+            // 只在新装了/删掉了应用时才让界面重排，别为了一个无关事件闪一下
+            if self.scanOrder != before {
+                lpLog("应用目录有变化：\(before.count) → \(self.scanOrder.count)，已重扫")
+                self.onAppsChanged?()
+            }
+        }
+        rescanWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: work)
+    }
 
     func reload() {
         let scanned = AppScanner.scan(excluding: Bundle.main.bundlePath)

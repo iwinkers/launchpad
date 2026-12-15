@@ -499,6 +499,12 @@ final class LaunchpadView: NSView, NSDraggingSource {
         panel.onCheckUpdate = { [weak self] in
             self?.beginUpdateCheck(manual: true)
         }
+        panel.onLoginToggle = { [weak self] enabled in
+            _ = LoginItem.setEnabled(enabled)
+            // 状态以系统为准，让面板自己刷新一遍（万一被系统拒绝，开关会弹回去）
+            self?.settingsPanel?.refreshLoginStatus()
+            lpLog("开机自启 → \(LoginItem.isEnabled ? "开" : "关")")
+        }
         // 之前查到过新版：面板重建后仍然要把「有新版」显示出来
         if let note = updateNote { panel.setVersionNote(note) }
         grid?.blocksHover = true
@@ -1473,6 +1479,19 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     func reloadData() {
         render(animated: false, direction: 0)
+    }
+
+    /// 应用目录里新装/删除了 App：重排当前页。
+    /// 手上正在拖、或者文件夹开着的时候先别动布局，等这一下结束再来（最多等 6 轮）
+    func handleAppsDirectoryChange(retry: Int = 0) {
+        guard retry < 6 else { return }
+        if draggedSlot != nil || folderOverlay != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                self?.handleAppsDirectoryChange(retry: retry + 1)
+            }
+            return
+        }
+        reloadData()
     }
 
     private func makeGrid(metrics: GridMetrics) -> IconGridView {

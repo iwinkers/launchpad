@@ -1404,6 +1404,11 @@ final class SettingsPanelView: NSView {
     private let updateCaption = NSTextField(labelWithString: "检查更新")
     private let updateStatus = NSTextField(labelWithString: "")
     private let updateButton = NSButton(title: "检查", target: nil, action: nil)
+    /// 开机自启：一行标题 + 右开关 + 状态字
+    var onLoginToggle: ((Bool) -> Void)?
+    private let loginCaption = NSTextField(labelWithString: "开机自动启动")
+    private let loginSwitch = NSSwitch()
+    private let loginStatus = NSTextField(labelWithString: "—")
     private let cloudCaption = NSTextField(labelWithString: "iCloud 同步")
     private let cloudSwitch = NSSwitch()
     private let cloudStatus = NSTextField(labelWithString: "—")
@@ -1494,8 +1499,8 @@ final class SettingsPanelView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 面板高度按内容算：基础段 294 + 每根调参滑杆 46，再留给 iCloud 状态和提示行
-    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 34 + 38 + 16 }
+    /// 面板高度按内容算：基础段 294 + 每根调参滑杆 46，再留给登录项、更新、iCloud 状态和提示行
+    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 34 + 34 + 34 + 22 }
     override var intrinsicContentSize: NSSize { NSSize(width: 360, height: max(320, contentHeight)) }
 
     private func setup() {
@@ -1585,6 +1590,19 @@ final class SettingsPanelView: NSView {
         updateCaption.font = NSFont.systemFont(ofSize: 13)
         addSubview(updateCaption)
 
+        loginCaption.font = NSFont.systemFont(ofSize: 13)
+        addSubview(loginCaption)
+
+        loginSwitch.target = self
+        loginSwitch.action = #selector(loginSwitchChanged)
+        loginSwitch.toolTip = "登录后自动打开启动台，热键才能随时用"
+        addSubview(loginSwitch)
+
+        loginStatus.font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        loginStatus.lineBreakMode = .byTruncatingTail
+        addSubview(loginStatus)
+        refreshLoginStatus()
+
         updateStatus.font = NSFont.systemFont(ofSize: 13)
         updateStatus.lineBreakMode = .byTruncatingTail
         addSubview(updateStatus)
@@ -1649,12 +1667,17 @@ final class SettingsPanelView: NSView {
             y += 46
         }
 
-        // 底部三行：检查更新 → iCloud 同步状态 → 提示
-        updateCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
-        updateStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 64, height: 17)
-        updateButton.frame = NSRect(x: bounds.width - inset - 56, y: y - 4, width: 56, height: 22)
+        // 底部四行：开机自动启动 → 检查更新 → iCloud 同步状态 → 提示
+        loginCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
+        loginStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 48, height: 17)
+        loginSwitch.frame = NSRect(x: bounds.width - inset - 40, y: y - 4, width: 40, height: 22)
 
-        let cloudY = y + 34
+        let updateY = y + 34
+        updateCaption.frame = NSRect(x: inset, y: updateY, width: 84, height: 17)
+        updateStatus.frame = NSRect(x: inset + 90, y: updateY, width: width - 90 - 64, height: 17)
+        updateButton.frame = NSRect(x: bounds.width - inset - 56, y: updateY - 4, width: 56, height: 22)
+
+        let cloudY = y + 68
         cloudCaption.frame = NSRect(x: inset, y: cloudY, width: 84, height: 17)
         cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: cloudY - 4, width: 40, height: 22)
         cloudStatus.frame = NSRect(x: inset + 90, y: cloudY, width: width - 90 - 48, height: 17)
@@ -1664,6 +1687,25 @@ final class SettingsPanelView: NSView {
     @objc private func cloudSwitchChanged() {
         onCloudToggle?(cloudSwitch.state == .on)
         refreshCloudStatus()
+    }
+
+    // MARK: 开机自动启动
+
+    @objc private func loginSwitchChanged() {
+        let want = loginSwitch.state == .on
+        onLoginToggle?(want)
+        // 以系统真实状态为准：注册被拒时开关要自己弹回去
+        loginSwitch.state = LoginItem.isEnabled ? .on : .off
+        refreshLoginStatus()
+    }
+
+    func refreshLoginStatus() {
+        let on = LoginItem.isEnabled
+        loginSwitch.state = on ? .on : .off
+        loginStatus.stringValue = on ? "已开启" : "未开启"
+        loginStatus.textColor = on
+            ? NSColor.systemGreen
+            : NSColor.secondaryLabelColor
     }
 
     func setCloudEnabled(_ enabled: Bool) {
