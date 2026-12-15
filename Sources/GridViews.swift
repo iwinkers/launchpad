@@ -1401,6 +1401,10 @@ final class SettingsPanelView: NSView {
         didSet { refreshCloudStatus() }
     }
     var onCloudToggle: ((Bool) -> Void)?
+    /// 设置面板里的「检查更新」一行：左边标题 + 中间状态 + 右边小按钮
+    private let updateCaption = NSTextField(labelWithString: "检查更新")
+    private let updateStatus = NSTextField(labelWithString: "")
+    private let updateButton = NSButton(title: "检查", target: nil, action: nil)
     private let cloudCaption = NSTextField(labelWithString: "iCloud 同步")
     private let cloudSwitch = NSSwitch()
     private let cloudStatus = NSTextField(labelWithString: "—")
@@ -1492,7 +1496,7 @@ final class SettingsPanelView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// 面板高度按内容算：基础段 294 + 每根调参滑杆 46，再留给 iCloud 状态和提示行
-    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 38 + 16 }
+    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 34 + 38 + 16 }
     override var intrinsicContentSize: NSSize { NSSize(width: 360, height: max(320, contentHeight)) }
 
     private func setup() {
@@ -1590,11 +1594,29 @@ final class SettingsPanelView: NSView {
             tuningSliders.append(slider)
         }
 
+        updateCaption.font = NSFont.systemFont(ofSize: 13)
+        addSubview(updateCaption)
+
+        updateStatus.font = NSFont.systemFont(ofSize: 13)
+        updateStatus.lineBreakMode = .byTruncatingTail
+        addSubview(updateStatus)
+
+        updateButton.bezelStyle = .rounded
+        updateButton.controlSize = .small
+        updateButton.font = NSFont.systemFont(ofSize: 12)
+        updateButton.target = self
+        updateButton.action = #selector(updateTapped)
+        updateButton.toolTip = "立即检查有没有新版本"
+        addSubview(updateButton)
+
         hintLabel.font = NSFont.systemFont(ofSize: 13)
         addSubview(hintLabel)
 
         cloudCaption.font = NSFont.systemFont(ofSize: 13)
         addSubview(cloudCaption)
+        // 先把「检查更新」行的状态文字填上当前版本
+        setVersionNote(versionNote)
+
         cloudSwitch.target = self
         cloudSwitch.action = #selector(cloudSwitchChanged)
         cloudSwitch.toolTip = "关掉后只使用本机布局，不读也不写 iCloud"
@@ -1640,11 +1662,16 @@ final class SettingsPanelView: NSView {
             y += 46
         }
 
-        // 底部三行：iCloud 同步状态 → 提示 → 退出按钮
-        cloudCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
-        cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: y - 4, width: 40, height: 22)
-        cloudStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 48, height: 17)
-        hintLabel.frame = NSRect(x: inset, y: y + 22, width: width, height: 16)
+        // 底部三行：检查更新 → iCloud 同步状态 → 提示
+        updateCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
+        updateStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 64, height: 17)
+        updateButton.frame = NSRect(x: bounds.width - inset - 56, y: y - 4, width: 56, height: 22)
+
+        let cloudY = y + 34
+        cloudCaption.frame = NSRect(x: inset, y: cloudY, width: 84, height: 17)
+        cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: cloudY - 4, width: 40, height: 22)
+        cloudStatus.frame = NSRect(x: inset + 90, y: cloudY, width: width - 90 - 48, height: 17)
+        hintLabel.frame = NSRect(x: inset, y: cloudY + 22, width: width, height: 16)
     }
 
     @objc private func cloudSwitchChanged() {
@@ -1704,13 +1731,18 @@ final class SettingsPanelView: NSView {
     func setVersionNote(_ note: String?) {
         versionNoteTimer?.invalidate()
         versionNoteTimer = nil
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let idleText = short.isEmpty ? "—" : "当前版本 \(short)"
         if let note {
             versionNote = note
             updateVersionTitle(note)
+            updateStatus.stringValue = note
+            updateButton.isEnabled = false
         } else {
             versionNote = nil
-            let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
             updateVersionTitle(short.isEmpty ? "" : "版本 \(short)")
+            updateStatus.stringValue = idleText
+            updateButton.isEnabled = true
         }
     }
 
@@ -1724,6 +1756,15 @@ final class SettingsPanelView: NSView {
 
     @objc private func versionTapped() {
         onCheckUpdate?()
+    }
+
+    @objc private func updateTapped() {
+        onCheckUpdate?()
+    }
+
+    /// 检查更新的状态文字：平时显示当前版本，检查中/结果由 setVersionNote 带过来
+    func setUpdateStatus(_ text: String) {
+        updateStatus.stringValue = text
     }
 
     @objc private func scrimChanged() {
@@ -1779,6 +1820,8 @@ final class SettingsPanelView: NSView {
         glassCaption.textColor = secondary
         folderGlassCaption.textColor = secondary
         scrimCaption.textColor = secondary
+        updateCaption.textColor = faint
+        updateStatus.textColor = faint
         hintLabel.textColor = faint
         cloudDark = dark
         cloudCaption.textColor = faint
