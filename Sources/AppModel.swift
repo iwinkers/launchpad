@@ -148,7 +148,7 @@ final class AppModel: ObservableObject {
     static let cloudSyncEnabledKey = "LaunchpadCloudSyncEnabled"
 
     var cloudSyncEnabled: Bool {
-        UserDefaults.standard.object(forKey: Self.cloudSyncEnabledKey) as? Bool ?? true
+        UserDefaults.standard.object(forKey: Self.cloudSyncEnabledKey) as? Bool ?? false
     }
 
     /// 切换开关：立刻生效，并重新对齐一次（开=拉/推，关=撤掉监听）
