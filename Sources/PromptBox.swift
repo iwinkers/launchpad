@@ -211,8 +211,9 @@ final class EditableTitleField: NSTextField {
         // NSTextField 的文字不是严格居中在 bounds 里，之前底板按 bounds 居中，字就显偏上
         let textRect = (cell as? NSTextFieldCell)?.titleRect(forBounds: bounds) ?? bounds
         let height = min(textRect.height + 8, bounds.height + 4)
-        // 以父视图（面板）中线为准，标题 field 自己左右留白不均也不会带偏
-        let midX = superview.map { $0.convert(NSPoint(x: $0.bounds.midX, y: 0), to: self).x } ?? bounds.midX
+        // 文字是按本 field 居中画的，底板也必须跟本 field 的中线走；
+        // 之前按面板中线算，文件夹里图标少、标题块被拉到左边时，框和字就分家了
+        let midX = bounds.midX
         return NSRect(x: midX - width / 2,
                       y: textRect.midY - height / 2,
                       width: width,
