@@ -505,6 +505,25 @@ final class LaunchpadView: NSView, NSDraggingSource {
             self?.settingsPanel?.refreshLoginStatus()
             lpLog("开机自启 → \(LoginItem.isEnabled ? "开" : "关")")
         }
+        panel.onBadgeToggle = { [weak self] enabled in
+            guard let self else { return }
+            if enabled {
+                DockBadgeCenter.setEnabled(true)
+                // 没授权就弹一次系统引导；用户去系统设置里勾上后回来即生效
+                if !DockBadgeCenter.hasPermission {
+                    DockBadgeCenter.requestPermission()
+                }
+                DockBadgeCenter.shared.start()
+                DockBadgeCenter.shared.refresh()
+            } else {
+                DockBadgeCenter.setEnabled(false)
+                DockBadgeCenter.shared.stop()
+                DockBadgeCenter.shared.clear()
+            }
+            self.settingsPanel?.refreshBadgeStatus()
+            self.refreshBadges()
+            lpLog("未读角标 → \(enabled ? "开" : "关") 权限=\(DockBadgeCenter.hasPermission)")
+        }
         // 之前查到过新版：面板重建后仍然要把「有新版」显示出来
         if let note = updateNote { panel.setVersionNote(note) }
         grid?.blocksHover = true
@@ -549,6 +568,41 @@ final class LaunchpadView: NSView, NSDraggingSource {
     }
 
     /// 仅用于验证：齿轮图标的转圈动画有没有真的挂在图层上
+    /// 仅用于验证：翻到第一个带角标的 App 所在页，并把角标位置写进日志
+    func debugShowBadgePage() {
+        let perPage = launchpadMetrics(for: gridAreaSize).perPage
+        var opened = false
+        for (idx, slot) in model.slots.enumerated() {
+            switch slot {
+            case .app(let path):
+                if DockBadgeCenter.shared.badge(for: path) != nil {
+                    page = idx / perPage
+                    render(animated: false, direction: 0)
+                    opened = true
+                }
+            case .folder(let folder):
+                if folder.apps.contains(where: { DockBadgeCenter.shared.badge(for: $0) != nil }) {
+                    page = idx / perPage
+                    render(animated: false, direction: 0)
+                    showFolder(id: folder.id)
+                    opened = true
+                }
+            }
+            if opened { break }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+            guard let self else { return }
+            var lines = ["badgeData=\(DockBadgeCenter.shared.badges)"]
+            for item in self.grid?.allItemViews ?? [] {
+                lines.append("main slot=\(item.slot.id) badge=\(item.debugBadgeDescription)")
+            }
+            for item in self.folderOverlay?.debugItemViews ?? [] {
+                lines.append("folder slot=\(item.slot.id) badge=\(item.debugBadgeDescription)")
+            }
+            try? lines.joined(separator: "\n").write(toFile: "/tmp/lp_badge_test.log", atomically: true, encoding: .utf8)
+        }
+    }
+
     func debugTurnProbe() {
         func log(_ t: String) {
             FileHandle.standardError.write("[LPTURN] \(t)\n".data(using: .utf8)!)
@@ -1479,6 +1533,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     func reloadData() {
         render(animated: false, direction: 0)
+    }
+
+    /// 未读角标刷新：只动红点，不重排、不打断拖拽
+    func refreshBadges() {
+        grid?.refreshBadges()
+        folderOverlay?.refreshBadges()
+        settingsPanel?.refreshBadgeStatus()
     }
 
     /// 应用目录里新装/删除了 App：重排当前页。
