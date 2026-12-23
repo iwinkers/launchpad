@@ -394,7 +394,7 @@ final class LaunchpadController: NSObject {
                 }
                 DockBadgeCenter.shared.start()
                 DockBadgeCenter.shared.refresh()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
                     self?.contentView.debugShowBadgePage()
                 }
             }

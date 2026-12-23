@@ -226,12 +226,16 @@ final class IconItemView: NSView {
         return "\(v.text) frame=\(v.frame) icon=\(iconView.frame)"
     }
 
+    var debugBadgeView: IconBadgeView? { badgeView }
+
     private func layoutBadge(iconSide: CGFloat) {
         guard let view = badgeView, !view.text.isEmpty else { return }
         let size = IconBadgeView.size(for: view.text, iconSide: iconSide)
-        // 压在图标右上角，稍微探出去一点，和 Dock 上的位置观感一致
-        view.frame = NSRect(x: iconView.frame.maxX - size.width * 0.62,
-                            y: iconView.frame.maxY - size.height * 0.62,
+        // 圆心压在图标右上角往内一点，和 Dock 上的角标同一个位置口径
+        let centerX = iconView.frame.maxX - iconSide * IconBadgeView.insetRightRatio
+        let centerY = iconView.frame.maxY - iconSide * IconBadgeView.insetTopRatio
+        view.frame = NSRect(x: centerX - size.width / 2,
+                            y: centerY - size.height / 2,
                             width: size.width,
                             height: size.height)
         view.needsDisplay = true

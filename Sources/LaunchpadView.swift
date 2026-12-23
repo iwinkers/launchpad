@@ -598,6 +598,15 @@ final class LaunchpadView: NSView, NSDraggingSource {
             }
             for item in self.folderOverlay?.debugItemViews ?? [] {
                 lines.append("folder slot=\(item.slot.id) badge=\(item.debugBadgeDescription)")
+                if let bv = item.debugBadgeView, !bv.isHidden, let win = self.window {
+                    let inWindow = bv.convert(bv.bounds, to: nil)
+                    let onScreen = win.convertToScreen(inWindow)
+                    let scale = win.backingScaleFactor
+                    lines.append(String(format: "SCREEN badge rect px=(%.1f,%.1f,%.1f,%.1f) screenH=%.1f scale=%.1f",
+                                        onScreen.minX * scale, onScreen.minY * scale,
+                                        onScreen.width * scale, onScreen.height * scale,
+                                        NSScreen.screens.first?.frame.height ?? 0, scale))
+                }
             }
             try? lines.joined(separator: "\n").write(toFile: "/tmp/lp_badge_test.log", atomically: true, encoding: .utf8)
         }

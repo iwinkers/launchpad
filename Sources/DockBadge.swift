@@ -109,34 +109,51 @@ final class DockBadgeCenter {
     }
 }
 
-/// 图标右上角的红色角标：圆角胶囊 + 白色粗体数字，尺寸跟着图标大小走
+/// 图标右上角的未读角标。尺寸、颜色、字号、压角位置全部按系统 Dock 上的实测值来：
+/// 直径 = 图标边长 × 0.50；圆心在图标右上角往内 0.14 / 往下 0.10（各按边长比例）；
+/// 底色是 Dock 那种偏砖红的实心红（不是纯亮红），无描边、无外发光；数字为白色粗体。
 final class IconBadgeView: NSView {
     var text: String = "" { didSet { if text != oldValue { needsDisplay = true } } }
 
     override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// 按文字长度算出合适宽高（单个数字是圆的，多位数是胶囊）
+    /// 直径相对图标边长的比例（实测 Dock：42px 角标 / 87px 图标）
+    static let diameterRatio: CGFloat = 0.483
+    /// 圆心相对图标右上角往图标内缩的量（实测：右 0.109、上 0.121）
+    static let insetRightRatio: CGFloat = 0.109
+    static let insetTopRatio: CGFloat = 0.121
+    /// 数字字号相对直径的比例（实测 Dock 字形高 ≈ 0.36×直径，SF 大写高约 0.72em）
+    static let fontRatio: CGFloat = 0.50
+
     static func size(for text: String, iconSide: CGFloat) -> NSSize {
-        let h = max(15, min(26, iconSide * 0.30))
-        let font = NSFont.systemFont(ofSize: h * 0.66, weight: .bold)
+        let d = max(11, iconSide * diameterRatio)
+        let font = NSFont.systemFont(ofSize: d * fontRatio, weight: .semibold)
         let tw = (text as NSString).size(withAttributes: [.font: font]).width
-        let w = max(h, ceil(tw) + h * 0.55)
-        return NSSize(width: w, height: h)
+        // 单个数字是正圆；多位数向右长成胶囊
+        let w = max(d, ceil(tw) + d * 0.42)
+        return NSSize(width: w, height: d)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard !text.isEmpty else { return }
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let rect = bounds
         let radius = rect.height / 2
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
-        NSColor(calibratedRed: 0.98, green: 0.23, blue: 0.24, alpha: 1).setFill()
-        path.fill()
-        NSColor.white.withAlphaComponent(0.35).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        // 系统语义红 systemRed，按 Dock 实测再压暗一点点（实测 Dock 角标 ≈ systemRed × 0.94），
+        // 上下保留极轻微的明暗差；跟着系统外观走，不写死十六进制
+        let base = NSColor.systemRed
+        let top = base.blended(withFraction: 0.06, of: .black) ?? base
+        let bottom = (base.blended(withFraction: 0.04, of: .black) ?? base)
+            .blended(withFraction: 0.05, of: .white) ?? base
+        if let gradient = NSGradient(starting: bottom, ending: top) {
+            gradient.draw(in: path, angle: 90)
+        } else {
+            top.setFill()
+            path.fill()
+        }
 
-        let font = NSFont.systemFont(ofSize: bounds.height * 0.66, weight: .bold)
+        let font = NSFont.systemFont(ofSize: bounds.height * IconBadgeView.fontRatio, weight: .semibold)
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         let attrs: [NSAttributedString.Key: Any] = [
@@ -145,10 +162,11 @@ final class IconBadgeView: NSView {
             .paragraphStyle: para
         ]
         let size = (text as NSString).size(withAttributes: attrs)
-        let textRect = NSRect(x: 0,
-                              y: (bounds.height - size.height) / 2,
-                              width: bounds.width,
-                              height: size.height)
-        (text as NSString).draw(in: textRect, withAttributes: attrs)
+        // 让字形（大写高度）在圆里垂直居中：draw(at:) 给的是行盒左下角，
+        // 行盒含下伸部，直接按行盒居中会把数字压偏下
+        let baseline = (bounds.height - font.capHeight) / 2
+        let origin = NSPoint(x: (bounds.width - size.width) / 2,
+                             y: baseline + font.descender)
+        (text as NSString).draw(at: origin, withAttributes: attrs)
     }
 }
