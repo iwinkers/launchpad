@@ -566,6 +566,13 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
         miniGrid?.refreshIcons()
     }
 
+    /// 未读角标数据变了
+    func refreshBadges() {
+        miniGrid?.refreshBadges()
+    }
+
+    var debugItemViews: [IconItemView] { miniGrid?.allItemViews ?? [] }
+
     func refresh() {
         guard let updated = model.folder(id: folder.id) else {
             onClose?()
