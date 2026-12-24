@@ -181,9 +181,6 @@ final class LaunchpadController: NSObject {
             view?.handleAppsDirectoryChange()
         }
         model.startWatchingAppRoots()
-        DockBadgeCenter.shared.onChange = { [weak view] in
-            view?.refreshBadges()
-        }
         host.addSubview(view)
         window.contentView = host
 
@@ -302,9 +299,6 @@ final class LaunchpadController: NSObject {
         visibleSince = Date()
         becameKeySinceShow = false
         contentView.resetState()
-        // 面板张开时才去问 Dock 要角标，收起来就停表
-        DockBadgeCenter.shared.start()
-        contentView.refreshBadges()
         contentView.prepareOpenAppearance()
         // 老系统（毛玻璃兜底）才需要拍屏；系统液态玻璃由系统自己采样，不再申请录屏权限
         if !contentView.usesSystemGlass {
@@ -380,23 +374,6 @@ final class LaunchpadController: NSObject {
                 let want = raw != "0"
                 let ok = LoginItem.setEnabled(want)
                 lpLog("测试登录项 set=\(want) 生效=\(ok) agent文件=\(FileManager.default.fileExists(atPath: LoginItem.agentURL.path))")
-            }
-        }
-
-        // 仅用于验证：LP_TEST_BADGE=1 打开角标并读一次，把读到的内容写进日志
-        if ProcessInfo.processInfo.environment["LP_TEST_BADGE"] == "1" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                DockBadgeCenter.setEnabled(true)
-                DockBadgeCenter.shared.onChange = { [weak self] in
-                    let all = DockBadgeCenter.shared.badges
-                    lpLog("测试角标 权限=\(DockBadgeCenter.hasPermission) 数量=\(all.count) 内容=\(all)")
-                    self?.contentView.refreshBadges()
-                }
-                DockBadgeCenter.shared.start()
-                DockBadgeCenter.shared.refresh()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
-                    self?.contentView.debugShowBadgePage()
-                }
             }
         }
 
@@ -919,7 +896,6 @@ final class LaunchpadController: NSObject {
         contentView.resetSearch()
         contentView.cancelPendingInteractions()
         setFolderCatcher(false)
-        DockBadgeCenter.shared.stop()
         isHiding = true
         let t0 = CFAbsoluteTimeGetCurrent()
         let timing = ProcessInfo.processInfo.environment["LP_TIMING"] == "1"
