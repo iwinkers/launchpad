@@ -2219,6 +2219,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
     var hasOpenPrompt: Bool { promptBox != nil }
     var hasOpenUninstall: Bool { uninstallBox != nil }
 
+    /// 卸载卡片开着时的滚轮路由：落在卡片里放行（残留清单要能滚动），
+    /// 落在卡片外吞掉，主面板不翻页。
+    func uninstallAllowsScroll(at pointInWindow: NSPoint) -> Bool {
+        guard let box = uninstallBox else { return false }
+        return box.frame.contains(convert(pointInWindow, from: nil))
+    }
+
     /// 点到主面板外面（桌面空白、另一块屏、别的 app）：和面板内点空白走同一套优先级
     /// 提示框 > 文件夹 > 设置面板 > 关闭启动台。返回 true 表示这一下已经被处理掉。
     func handleOutsideClick() -> Bool {
