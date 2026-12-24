@@ -5,6 +5,7 @@ import Foundation
 ///
 /// 三条底线：
 /// 1. 只走 `NSWorkspace.recycle`（等同访达「移到废纸篓」），不做 `rm`——删错了还能捞回来；
+///    权限不够时交给访达兜底（弹系统授权框），依旧只进废纸篓；
 /// 2. 残留只认「精确等于 bundle id」「以 bundle id. 开头」「TeamID.bundle id 结尾」
 ///    以及「目录名精确等于应用名」，绝不用模糊包含，免得把同厂商的别家数据一锅端；
 /// 3. 系统自带（SIP 保护）和启动台自己，一律不给卸载。
@@ -212,6 +213,16 @@ enum AppUninstaller {
                 }
                 group.wait()
             }
+            // 权限不够的（App Store 装的 root 本体、受 TCC 保护的沙盒容器等）
+            // 交给访达兜底：它会弹系统授权框，同样只进废纸篓、不直接删除
+            if !failed.isEmpty {
+                var still: [(URL, String)] = []
+                for (u, _) in failed {
+                    if !FileManager.default.fileExists(atPath: u.path) { trashed.append(u); continue }
+                    if let why = finderTrash(u) { still.append((u, why)) } else { trashed.append(u) }
+                }
+                failed = still
+            }
             var outcome = Outcome(trashed: trashed, failed: failed)
             // 体积要在移走之前记下来：文件进了废纸篓，原路径已经量不到了
             var sizes: [String: Int64] = [plan.appURL.path: plan.appBytes]
@@ -219,6 +230,38 @@ enum AppUninstaller {
             outcome.trashedBytes = trashed.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
             DispatchQueue.main.async { completion(outcome) }
         }
+    }
+
+    /// 访达兜底：recycle 动不了的 root 本体/受保护容器，访达能弹系统授权框处理。
+    /// 返回 nil 表示已进废纸篓；否则返回给用户看的失败原因。
+    private static func finderTrash(_ url: URL) -> String? {
+        let escaped = url.path
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let source = """
+        tell application "Finder"
+            with timeout of 300 seconds
+                delete (POSIX file "\(escaped)" as alias)
+            end timeout
+        end tell
+        """
+        var ok = false
+        var message = "访达未能移到废纸篓"
+        let work = {
+            var err: NSDictionary?
+            if let script = NSAppleScript(source: source) {
+                script.executeAndReturnError(&err)
+                if let err {
+                    let code = err[NSAppleScript.errorNumber] as? Int ?? 0
+                    if code == -128 { message = "已取消系统授权" }
+                    else if let m = err[NSAppleScript.errorMessage] as? String { message = m }
+                }
+            }
+            ok = !FileManager.default.fileExists(atPath: url.path)
+        }
+        // NSAppleScript 必须在主线程跑；授权框等用户点按的时间也算在内
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+        return ok ? nil : message
     }
 
     private static func isLaunchJob(_ url: URL) -> Bool {
