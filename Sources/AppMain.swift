@@ -950,6 +950,8 @@ final class LaunchpadController: NSObject {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self, !NSApp.isActive else { return }
+            // 正在等访达的系统授权框：窗口是我们自己藏的，绝不能抢回焦点把授权框压下去
+            if self.contentView.awaitingFinderAuth { return }
             // 刚弹出来就失焦（典型的双击启动被 Finder 抢回焦点），留一点缓冲，不立刻收
             if Date().timeIntervalSince(self.visibleSince) < 0.6 { return }
             // 文件夹开着时点了卡片外的桌面：只收文件夹，然后把启动台拉回前台，绝不关窗口
