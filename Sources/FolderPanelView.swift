@@ -93,6 +93,8 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
 
     var onClose: (() -> Void)?
     var onLaunch: ((String) -> Void)?
+    /// 内页右键「卸载应用…」：交给主面板走同一套卸载流程
+    var onUninstall: ((String) -> Void)?
     /// 应用被拖到面板外面：参数是应用路径和松手时的窗口坐标
     var onPullOut: ((String, NSPoint) -> Void)?
     /// 指针第一次离开卡片时立刻触发：卡片马上收起，图标交回主面板继续跟手
@@ -486,6 +488,7 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
         grid.onMenu = { [weak self] slot in
             guard let self, case .app(let path) = slot else { return nil }
             let menu = NSMenu()
+            menu.autoenablesItems = false
             menu.addItem(ActionMenuItem(title: "打开") { [weak self] in
                 self?.onLaunch?(path)
             })
@@ -494,6 +497,20 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
                 self.model.removeFromFolder(self.folder.id, path: path)
                 self.refresh()
             })
+            menu.addItem(.separator())
+            // 和主面板同款卸载：系统应用与启动台自己灰掉并写明原因
+            let uninstall = ActionMenuItem(title: "卸载应用…") { [weak self] in
+                self?.onUninstall?(path)
+            }
+            if path.hasPrefix("/System/") || path.hasPrefix("/usr/") {
+                uninstall.title = "卸载应用…（系统应用不可卸载）"
+                uninstall.isEnabled = false
+            } else if URL(fileURLWithPath: path).standardizedFileURL.path
+                        == Bundle.main.bundleURL.standardizedFileURL.path {
+                uninstall.title = "卸载应用…（不能卸载启动台自己）"
+                uninstall.isEnabled = false
+            }
+            menu.addItem(uninstall)
             return menu
         }
         // 内页没有"合成文件夹"，压在图标上也只是插入位，好在格子里挪位置
