@@ -3577,16 +3577,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
         box.onConfirm = { [weak self] includeLeftovers in
             guard let self else { return }
             AppUninstaller.execute(plan, includeLeftovers: includeLeftovers, willUseFinder: {
-                // 等访达授权期间：藏起全屏窗口让系统授权框露出来，并压住失焦自动抢焦点
+                // 等访达授权期间：只压住失焦自动隐藏，窗口保持可见，不藏窗也不抢激活访达。
+                // 系统授权框（SecurityAgent）层级最高会自己盖到最前；授权完 App 自动回到活跃，
+                // 玻璃正常渲染、结果卡片直接显示。藏窗+激活访达会让窗口长期失活、玻璃发黑看不到卡片。
                 self.awaitingFinderAuth = true
-                self.window?.orderOut(nil)
-                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
-                    .first?.activate(options: [.activateAllWindows])
             }) { outcome in
                 self.awaitingFinderAuth = false
-                // 访达授权期间窗口被藏起，这里把窗口和焦点一起拉回来。
-                // 只 makeKeyAndOrderFront 在 app 还留在后台时不够（协作式激活可能被吞），
-                // 要 orderFrontRegardless + 多次激活，否则结果卡片跟着窗口一起看不到
+                // 窗口全程未藏起，这里只需确保焦点回到启动台、玻璃正常渲染
                 if let w = self.window {
                     w.alphaValue = 1
                     w.makeKeyAndOrderFront(nil)
@@ -3594,13 +3591,6 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 }
                 NSApp.activate(ignoringOtherApps: true)
                 NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-                for delay in [0.08, 0.25] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self, self.uninstallBox != nil else { return }
-                        self.window?.orderFrontRegardless()
-                        NSApp.activate(ignoringOtherApps: true)
-                    }
-                }
                 let movedApp = outcome.trashed.contains {
                     $0.standardizedFileURL.path == plan.appURL.standardizedFileURL.path
                 }
