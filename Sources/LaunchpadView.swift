@@ -1560,7 +1560,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
             Perf.add("render", ms)
             if ms > 4 { Perf.add("render>4ms", ms) }
         }
-        if let overlay = folderOverlay { addSubview(overlay, positioned: .above, relativeTo: nil) }
+        // 卸载卡片开着时，文件夹内页不能提到卡片/压暗层上面，否则结果卡片会被盖到面板后面
+        if let overlay = folderOverlay {
+            if uninstallBox != nil {
+                addSubview(overlay, positioned: .below, relativeTo: dimView)
+            } else {
+                addSubview(overlay, positioned: .above, relativeTo: nil)
+            }
+        }
         let metrics = launchpadMetrics(for: gridAreaSize)
         let slots = currentSlots()
         pageCount = max(1, Int(ceil(Double(max(slots.count, 1)) / Double(metrics.perPage))))
@@ -3609,6 +3616,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
                     self.render(animated: false, direction: 0)
                 }
                 box.showOutcome(outcome, includeLeftovers: includeLeftovers)
+                // render 重画可能把别的层提到卡片上面，这里把压暗层和结果卡片钉回最上层，确保看得到
+                self.addSubview(self.dimView, positioned: .above, relativeTo: nil)
+                self.addSubview(box, positioned: .above, relativeTo: nil)
             }
         }
         // 卸载是不可逆操作，先把后面的图标压暗，让清单读得清
