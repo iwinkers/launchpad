@@ -128,8 +128,6 @@ final class IconItemView: NSView {
     /// 文件夹瓦片底下垫的系统玻璃（App 图标是不透明方块，不需要）
     private var folderGlass: NSView?
     private let labelField: NSTextField = PassthroughLabel(labelWithString: "")
-    /// 未读角标（Dock 上有红点数字时才出现）
-    private var badgeView: IconBadgeView?
 
     /// 使用 AppKit 默认（非翻转）坐标系，图标与文字交给原生子视图绘制
     override var isFlipped: Bool { false }
@@ -196,53 +194,6 @@ final class IconItemView: NSView {
         iconView.image = image
     }
 
-    // MARK: 未读角标
-
-    /// 普通 App 取自己的角标；文件夹把内部未读数汇总显示，
-    /// 不然带角标的 App 全收进文件夹后主面板一个红点都看不到。
-    private var badgeText: String? {
-        switch slot {
-        case .app(let path): return DockBadgeCenter.shared.badge(for: path)
-        case .folder(let folder): return DockBadgeCenter.shared.totalBadge(for: folder.apps)
-        }
-    }
-
-    /// 按当前角标数据刷新（开关关掉或数值清空时移除）
-    func refreshBadge() {
-        guard let text = badgeText else {
-            badgeView?.removeFromSuperview()
-            badgeView = nil
-            return
-        }
-        let view = badgeView ?? {
-            let v = IconBadgeView()
-            addSubview(v)
-            badgeView = v
-            return v
-        }()
-        view.text = text
-        layoutBadge(iconSide: iconView.frame.width)
-    }
-
-    var debugBadgeDescription: String {
-        guard let v = badgeView else { return "none" }
-        return "\(v.text) frame=\(v.frame) icon=\(iconView.frame)"
-    }
-
-    var debugBadgeView: IconBadgeView? { badgeView }
-
-    private func layoutBadge(iconSide: CGFloat) {
-        guard let view = badgeView, !view.text.isEmpty else { return }
-        let size = IconBadgeView.size(for: view.text, iconSide: iconSide)
-        // 圆心压在图标右上角往内一点，和 Dock 上的角标同一个位置口径
-        let centerX = iconView.frame.maxX - iconSide * IconBadgeView.insetRightRatio
-        let centerY = iconView.frame.maxY - iconSide * IconBadgeView.insetTopRatio
-        view.frame = NSRect(x: centerX - size.width / 2,
-                            y: centerY - size.height / 2,
-                            width: size.width,
-                            height: size.height)
-        view.needsDisplay = true
-    }
 
     /// 点开 app 的「确认」动画：图标先弹一下再定格，随后启动台才收起。
     /// 没有这一下，点完就立刻关窗，会让人怀疑到底点没点中。
@@ -460,7 +411,6 @@ final class IconItemView: NSView {
             labelField.frame = NSRect(x: 2, y: 0, width: w - 4, height: labelHeight)
         }
 
-        layoutBadge(iconSide: side)
 
         Perf.add("iconItemLayout", (CACurrentMediaTime() - t0) * 1000)
         if ProcessInfo.processInfo.environment["LP_DEBUG"] == "1" {
@@ -797,11 +747,6 @@ final class IconGridView: NSView {
     /// 全部图标视图（登场/收场的交错动画要用，按格子顺序）
     var allItemViews: [IconItemView] { itemViews }
 
-    /// 角标数据变了：只更新红点，不重建网格
-    func refreshBadges() {
-        for item in itemViews { item.refreshBadge() }
-    }
-
     /// 按 slot 找到对应的图标视图（点开的确认动画要用）
     func itemView(forSlotID id: String) -> IconItemView? {
         guard let index = slots.firstIndex(where: { $0.id == id }) else { return nil }
@@ -849,7 +794,6 @@ final class IconGridView: NSView {
                 showsLabels: showsLabels
             )
             item.frame = metrics.cellRect(at: index)
-            item.refreshBadge()
 
             item.onClick = { [weak self] in self?.onOpen?(slot) }
             item.onDragUpdate = { [weak self] point in
@@ -1467,11 +1411,6 @@ final class SettingsPanelView: NSView {
     private let loginCaption = NSTextField(labelWithString: "开机自动启动")
     private let loginSwitch = NSSwitch()
     private let loginStatus = NSTextField(labelWithString: "—")
-    /// 未读角标：一行标题 + 右开关 + 状态字
-    var onBadgeToggle: ((Bool) -> Void)?
-    private let badgeCaption = NSTextField(labelWithString: "未读角标")
-    private let badgeSwitch = NSSwitch()
-    private let badgeStatus = NSTextField(labelWithString: "—")
     private let cloudCaption = NSTextField(labelWithString: "iCloud 同步")
     private let cloudSwitch = NSSwitch()
     private let cloudStatus = NSTextField(labelWithString: "—")
@@ -1563,7 +1502,7 @@ final class SettingsPanelView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     /// 面板高度按内容算：基础段 294 + 每根调参滑杆 46，再留给登录项、更新、iCloud 状态和提示行
-    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 34 + 34 + 34 + 34 + 22 }
+    private var contentHeight: CGFloat { 294 + CGFloat(tuningSliders.count) * 46 + 34 + 34 + 34 + 22 }
     override var intrinsicContentSize: NSSize { NSSize(width: 360, height: max(320, contentHeight)) }
 
     private func setup() {
@@ -1666,19 +1605,6 @@ final class SettingsPanelView: NSView {
         addSubview(loginStatus)
         refreshLoginStatus()
 
-        badgeCaption.font = NSFont.systemFont(ofSize: 13)
-        addSubview(badgeCaption)
-
-        badgeSwitch.target = self
-        badgeSwitch.action = #selector(badgeSwitchChanged)
-        badgeSwitch.toolTip = "把 Dock 上的未读数字画到图标右上角，需要「辅助功能」权限"
-        addSubview(badgeSwitch)
-
-        badgeStatus.font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        badgeStatus.lineBreakMode = .byTruncatingTail
-        addSubview(badgeStatus)
-        refreshBadgeStatus()
-
         updateStatus.font = NSFont.systemFont(ofSize: 13)
         updateStatus.lineBreakMode = .byTruncatingTail
         addSubview(updateStatus)
@@ -1743,22 +1669,17 @@ final class SettingsPanelView: NSView {
             y += 46
         }
 
-        // 底部五行：开机自动启动 → 未读角标 → 检查更新 → iCloud 同步状态 → 提示
+        // 底部四行：开机自动启动 → 检查更新 → iCloud 同步状态 → 提示
         loginCaption.frame = NSRect(x: inset, y: y, width: 84, height: 17)
         loginStatus.frame = NSRect(x: inset + 90, y: y, width: width - 90 - 48, height: 17)
         loginSwitch.frame = NSRect(x: bounds.width - inset - 40, y: y - 4, width: 40, height: 22)
 
-        let badgeY = y + 34
-        badgeCaption.frame = NSRect(x: inset, y: badgeY, width: 84, height: 17)
-        badgeStatus.frame = NSRect(x: inset + 90, y: badgeY, width: width - 90 - 48, height: 17)
-        badgeSwitch.frame = NSRect(x: bounds.width - inset - 40, y: badgeY - 4, width: 40, height: 22)
-
-        let updateY = y + 68
+        let updateY = y + 34
         updateCaption.frame = NSRect(x: inset, y: updateY, width: 84, height: 17)
         updateStatus.frame = NSRect(x: inset + 90, y: updateY, width: width - 90 - 64, height: 17)
         updateButton.frame = NSRect(x: bounds.width - inset - 56, y: updateY - 4, width: 56, height: 22)
 
-        let cloudY = y + 102
+        let cloudY = y + 68
         cloudCaption.frame = NSRect(x: inset, y: cloudY, width: 84, height: 17)
         cloudSwitch.frame = NSRect(x: bounds.width - inset - 40, y: cloudY - 4, width: 40, height: 22)
         cloudStatus.frame = NSRect(x: inset + 90, y: cloudY, width: width - 90 - 48, height: 17)
@@ -1787,30 +1708,6 @@ final class SettingsPanelView: NSView {
         loginStatus.textColor = on
             ? NSColor.systemGreen
             : NSColor.secondaryLabelColor
-    }
-
-    // MARK: 未读角标
-
-    @objc private func badgeSwitchChanged() {
-        onBadgeToggle?(badgeSwitch.state == .on)
-        refreshBadgeStatus()
-    }
-
-    func refreshBadgeStatus() {
-        let on = DockBadgeCenter.isEnabled
-        let granted = DockBadgeCenter.hasPermission
-        badgeSwitch.state = (on && granted) ? .on : .off
-        if !on {
-            badgeStatus.stringValue = "未开启"
-            badgeStatus.textColor = NSColor.secondaryLabelColor
-        } else if !granted {
-            badgeStatus.stringValue = "需辅助功能权限"
-            badgeStatus.textColor = NSColor.systemOrange
-        } else {
-            let n = DockBadgeCenter.shared.badges.count
-            badgeStatus.stringValue = n > 0 ? "已开启 · \(n) 个" : "已开启"
-            badgeStatus.textColor = NSColor.systemGreen
-        }
     }
 
     func setCloudEnabled(_ enabled: Bool) {
