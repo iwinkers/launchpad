@@ -3621,6 +3621,12 @@ final class LaunchpadView: NSView, NSDraggingSource {
         guard let box = uninstallBox else { return }
         uninstallBox = nil
         box.removeFromSuperview()
+        // 压暗层挪回图标下面并恢复常规遮罩浓度：开卡片时它被提到最上层调暗了，
+        // 不还原的话关掉卡片后整个面板还蒙着一层黑，图标都看不清。
+        dimView.removeFromSuperview()
+        addSubview(dimView, positioned: .below, relativeTo: pagesContainer)
+        dimView.frame = bounds
+        applyScrim()
     }
 
     // MARK: 更新（清单比对 → 窗内提示卡片 → 一键下载覆盖）
