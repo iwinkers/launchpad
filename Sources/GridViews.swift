@@ -198,15 +198,18 @@ final class IconItemView: NSView {
 
     // MARK: 未读角标
 
-    /// 只有普通 App 有角标；文件夹瓦片不显示
-    private var badgePath: String? {
-        if case .app(let path) = slot { return path }
-        return nil
+    /// 普通 App 取自己的角标；文件夹把内部未读数汇总显示，
+    /// 不然带角标的 App 全收进文件夹后主面板一个红点都看不到。
+    private var badgeText: String? {
+        switch slot {
+        case .app(let path): return DockBadgeCenter.shared.badge(for: path)
+        case .folder(let folder): return DockBadgeCenter.shared.totalBadge(for: folder.apps)
+        }
     }
 
     /// 按当前角标数据刷新（开关关掉或数值清空时移除）
     func refreshBadge() {
-        guard let path = badgePath, let text = DockBadgeCenter.shared.badge(for: path) else {
+        guard let text = badgeText else {
             badgeView?.removeFromSuperview()
             badgeView = nil
             return

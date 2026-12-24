@@ -39,6 +39,24 @@ final class DockBadgeCenter {
         return badges[path.lowercased()]
     }
 
+    /// 文件夹瓦片：把里面所有 App 的未读数加起来。
+    /// 有非数字角标（比如「•」）但加不出数字时，至少亮一个点。
+    func totalBadge(for paths: [String]) -> String? {
+        guard DockBadgeCenter.isEnabled else { return nil }
+        var sum = 0
+        var hasDot = false
+        for path in paths {
+            guard let text = badges[path.lowercased()] else { continue }
+            if let n = Int(text.trimmingCharacters(in: .whitespaces)) {
+                sum += n
+            } else {
+                hasDot = true
+            }
+        }
+        if sum > 0 { return "\(sum)" }
+        return hasDot ? "•" : nil
+    }
+
     func start() {
         guard DockBadgeCenter.isEnabled, DockBadgeCenter.hasPermission else { return }
         if isRunning { refresh(); return }
