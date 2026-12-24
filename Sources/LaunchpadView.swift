@@ -3584,8 +3584,23 @@ final class LaunchpadView: NSView, NSDraggingSource {
                     .first?.activate(options: [.activateAllWindows])
             }) { outcome in
                 self.awaitingFinderAuth = false
-                self.window?.makeKeyAndOrderFront(nil)
+                // 访达授权期间窗口被藏起，这里把窗口和焦点一起拉回来。
+                // 只 makeKeyAndOrderFront 在 app 还留在后台时不够（协作式激活可能被吞），
+                // 要 orderFrontRegardless + 多次激活，否则结果卡片跟着窗口一起看不到
+                if let w = self.window {
+                    w.alphaValue = 1
+                    w.makeKeyAndOrderFront(nil)
+                    w.orderFrontRegardless()
+                }
                 NSApp.activate(ignoringOtherApps: true)
+                NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+                for delay in [0.08, 0.25] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self, self.uninstallBox != nil else { return }
+                        self.window?.orderFrontRegardless()
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
                 let movedApp = outcome.trashed.contains {
                     $0.standardizedFileURL.path == plan.appURL.standardizedFileURL.path
                 }
