@@ -93,6 +93,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var updateNote: String?
     /// 自己画的「输入名字」卡片（NSAlert 在全屏窗口上会被压到后面，用不了）
     private var promptBox: PromptBox?
+    private var uninstallBox: UninstallBox?
     private var glassTransparency: Double = 100
     /// 文件夹内页单独一条通透度，和主面板互不影响
     private var folderGlassTransparency: Double = 70
@@ -876,6 +877,12 @@ final class LaunchpadView: NSView, NSDraggingSource {
             if !panel.frame.contains(local), panel.allowsEscape { dismissUpdatePanel() }
             return true
         }
+        // 卸载卡片开着：点卡片外等于取消（正在卸载时不理，免得结果看不见）
+        if let box = uninstallBox {
+            let local = convert(pointInWindow, from: nil)
+            if !box.frame.contains(local), box.allowsDismiss { dismissUninstall() }
+            return true
+        }
         // 改名/新建的输入卡片开着：卡片里照常输入，点到卡片外面等于取消，别顺手把启动台也关了
         if let box = promptBox {
             let local = convert(pointInWindow, from: nil)
@@ -1406,6 +1413,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
         }
         if let box = promptBox {
             let size = PromptBox.boxSize
+            box.frame = NSRect(x: (bounds.width - size.width) / 2,
+                               y: (bounds.height - size.height) / 2,
+                               width: size.width,
+                               height: size.height)
+        }
+        if let box = uninstallBox {
+            let size = box.frame.size
             box.frame = NSRect(x: (bounds.width - size.width) / 2,
                                y: (bounds.height - size.height) / 2,
                                width: size.width,
@@ -2273,11 +2287,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 判断这个点是不是「空白」：图标本体、搜索框、文件夹面板都算非空白
     var hasOpenSettings: Bool { settingsPanel != nil }
     var hasOpenPrompt: Bool { promptBox != nil }
+    var hasOpenUninstall: Bool { uninstallBox != nil }
 
     /// 点到主面板外面（桌面空白、另一块屏、别的 app）：和面板内点空白走同一套优先级
     /// 提示框 > 文件夹 > 设置面板 > 关闭启动台。返回 true 表示这一下已经被处理掉。
     func handleOutsideClick() -> Bool {
         if updatePanel != nil { dismissUpdatePanel(); return true }
+        if let box = uninstallBox { if box.allowsDismiss { dismissUninstall() }; return true }
         if promptBox != nil { dismissPrompt(); return true }
         if folderOverlay != nil { closeFolder(); return true }
         if settingsPanel != nil { closeSettings(); return true }
@@ -2328,6 +2344,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         // 文件夹面板自己处理「点外面关面板」，这里不抢
         guard folderOverlay == nil else { return false }
         if let box = promptBox, box.frame.contains(convert(pointInWindow, from: nil)) { return false }
+        if uninstallBox != nil { return false }
         if let panel = updatePanel, panel.frame.contains(convert(pointInWindow, from: nil)) { return false }
         let local = convert(pointInWindow, from: nil)
         // 齿轮和重启按钮往下压 12pt 也算「点在控件上」：
@@ -2356,6 +2373,10 @@ final class LaunchpadView: NSView, NSDraggingSource {
         if updatePanel != nil {
             // 正在下载/安装时不让 Esc 逃掉，避免半截安装
             if updatePanel?.allowsEscape != false { dismissUpdatePanel() }
+            return true
+        }
+        if let box = uninstallBox {
+            if box.allowsDismiss { dismissUninstall() }
             return true
         }
         if promptBox != nil {
@@ -3469,6 +3490,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     private func contextMenu(for slot: Slot) -> NSMenu {
         let menu = NSMenu()
+        // 自动启用会按 target 能否响应 action 覆盖 isEnabled，这里要自己说了算（系统应用那项要灰掉）
+        menu.autoenablesItems = false
 
         switch slot {
         case .app(let path):
@@ -3483,6 +3506,20 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 self?.model.remove(slotID: slot.id)
                 self?.render(animated: false, direction: 0)
             })
+            menu.addItem(.separator())
+            let uninstall = ActionMenuItem(title: "卸载应用…") { [weak self] in
+                self?.beginUninstall(path: path)
+            }
+            // 系统自带（SIP 保护）和启动台自己不给卸载，直接灰掉并写明原因
+            if path.hasPrefix("/System/") || path.hasPrefix("/usr/") {
+                uninstall.title = "卸载应用…（系统应用不可卸载）"
+                uninstall.isEnabled = false
+            } else if URL(fileURLWithPath: path).standardizedFileURL.path
+                        == Bundle.main.bundleURL.standardizedFileURL.path {
+                uninstall.title = "卸载应用…（不能卸载启动台自己）"
+                uninstall.isEnabled = false
+            }
+            menu.addItem(uninstall)
         case .folder(let folder):
             menu.addItem(ActionMenuItem(title: "打开") { [weak self] in
                 self?.showFolder(id: folder.id)
@@ -3562,6 +3599,90 @@ final class LaunchpadView: NSView, NSDraggingSource {
     func dismissPrompt() {
         guard let box = promptBox else { return }
         promptBox = nil
+        box.removeFromSuperview()
+    }
+
+    // MARK: 卸载应用（本体 + 配套文件一起进废纸篓）
+
+    /// 扫描残留要遍历目录算体积，放后台做，主线程不卡；算完再弹确认卡片
+    private func beginUninstall(path: String) {
+        let cacheURLs = IconStore.shared.cacheURLs(for: path)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let plan = AppUninstaller.plan(for: path)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard plan.canUninstall else { return }
+                self.presentUninstall(plan: plan, cacheURLs: cacheURLs)
+            }
+        }
+    }
+
+    /// 仅用于自测：直接把某个 App 的卸载确认卡片摆出来
+    func debugUninstallProbe(path: String) {
+        beginUninstall(path: path)
+    }
+
+    private func presentUninstall(plan: AppUninstaller.Plan, cacheURLs: [URL]) {
+        dismissPrompt()
+        dismissUninstall()
+        if ProcessInfo.processInfo.environment["LP_TEST_UNINSTALL"] == "1" {
+            var lines = ["plan name=\(plan.name) bid=\(plan.bundleID ?? "nil") leftovers=\(plan.leftovers.count)"]
+            for l in plan.leftovers {
+                lines.append("  [\(l.kind)] \(AppUninstaller.displayPath(l.url)) \(AppUninstaller.humanSize(l.bytes))")
+            }
+            try? lines.joined(separator: "\n").write(toFile: "/tmp/lp_uninstall_test.log", atomically: true, encoding: .utf8)
+        }
+        let box = UninstallBox(plan: plan)
+        box.onCancel = { [weak self] in self?.dismissUninstall() }
+        box.onDone = { [weak self] in self?.dismissUninstall() }
+        box.onConfirm = { [weak self] includeLeftovers in
+            guard let self else { return }
+            AppUninstaller.execute(plan, includeLeftovers: includeLeftovers) { outcome in
+                let movedApp = outcome.trashed.contains {
+                    $0.standardizedFileURL.path == plan.appURL.standardizedFileURL.path
+                }
+                if movedApp {
+                    self.model.purgeApp(path: plan.appURL.path)
+                    IconStore.shared.forget(path: plan.appURL.path)
+                    for u in cacheURLs { try? FileManager.default.removeItem(at: u) }
+                    // 文件夹里少了人，内页跟着重画；文件夹被解散掉就直接收起内页
+                    if let overlay = self.folderOverlay {
+                        if self.model.folder(id: overlay.folderID) == nil {
+                            self.closeFolder()
+                        } else {
+                            overlay.refresh()
+                        }
+                    }
+                    self.render(animated: false, direction: 0)
+                }
+                box.showOutcome(outcome, includeLeftovers: includeLeftovers)
+            }
+        }
+        // 卸载是不可逆操作，先把后面的图标压暗，让清单读得清
+        dimView.removeFromSuperview()
+        addSubview(dimView, positioned: .above, relativeTo: nil)
+        dimView.frame = bounds
+        dimView.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: isDark ? 0.38 : 0.26).cgColor
+        box.alphaValue = 0
+        addSubview(box, positioned: .above, relativeTo: nil)
+        uninstallBox = box
+        let size = UninstallBox.boxSize(for: plan)
+        box.frame = NSRect(x: (bounds.width - size.width) / 2,
+                           y: (bounds.height - size.height) / 2,
+                           width: size.width, height: size.height)
+        box.focus()
+        box.frame.origin.y -= 8
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.70, 0.10, 1.0)
+            box.animator().alphaValue = 1
+            box.animator().frame.origin.y += 8
+        }
+    }
+
+    func dismissUninstall() {
+        guard let box = uninstallBox else { return }
+        uninstallBox = nil
         box.removeFromSuperview()
     }
 

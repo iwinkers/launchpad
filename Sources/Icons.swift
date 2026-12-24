@@ -78,6 +78,17 @@ final class IconStore {
         cachedIcon(for: path) != nil
     }
 
+    /// 卸载应用时用：先取到浅/深两套磁盘缓存的位置（此时 App 还在，时间戳才算得准）
+    func cacheURLs(for path: String) -> [URL] {
+        [IconStore.cacheFile(path: path, dark: false), IconStore.cacheFile(path: path, dark: true)]
+    }
+
+    /// 再把内存里那两份丢掉，免得卸载后还画得出图标
+    func forget(path: String) {
+        lock.lock(); defer { lock.unlock() }
+        appIcons = appIcons.filter { !$0.key.hasSuffix(path) }
+    }
+
     /// 预热：全部丢后台，主线程立刻返回
     func preload(paths: [String]) {
         for path in Set(paths) { schedule(path) }

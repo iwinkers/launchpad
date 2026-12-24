@@ -626,6 +626,32 @@ final class AppModel: ObservableObject {
         persist()
     }
 
+    /// 应用被卸载后，把它从主面板和所有文件夹里一并抹掉。
+    /// 文件夹里剩不到 2 个就按既有规则自动解散，别留一个空壳。
+    func purgeApp(path: String) {
+        var changed = false
+        var next: [Slot] = []
+        for slot in slots {
+            switch slot {
+            case .app(let p):
+                if p == path { changed = true } else { next.append(slot) }
+            case .folder(var folder):
+                let before = folder.apps.count
+                folder.apps.removeAll { $0 == path }
+                if folder.apps.count == before { next.append(slot); continue }
+                changed = true
+                if folder.apps.count >= 2 {
+                    next.append(.folder(folder))
+                } else if let only = folder.apps.first {
+                    next.append(.app(only))
+                }
+            }
+        }
+        guard changed else { return }
+        slots = next
+        persist()
+    }
+
     // MARK: 启动
 
     func launch(path: String) {
