@@ -1004,6 +1004,10 @@ final class LaunchpadController: NSObject {
             guard let self, self.window.isVisible, self.window.isKeyWindow else { return event }
             // 设置面板开着时主面板不许翻页
             if self.contentView.hasOpenSettings { return nil }
+            // 卸载卡片开着同样不许翻页：卡片内的滚动放行给残留清单，卡片外直接吞掉
+            if self.contentView.hasOpenUninstall {
+                return self.contentView.uninstallAllowsScroll(at: event.locationInWindow) ? event : nil
+            }
             self.handleScroll(event)
             return event
         }
