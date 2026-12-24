@@ -217,13 +217,26 @@ enum AppUninstaller {
             // 权限不够的（App Store 装的 root 本体、受 TCC 保护的沙盒容器等）
             // 交给访达兜底：它会弹系统授权框，同样只进废纸篓、不直接删除
             if !failed.isEmpty {
-                // 访达要弹系统授权框：先藏起启动台窗口、让访达上前，
-                // 否则全屏窗口把授权框压在下面，用户点不到就「卡死」了
-                DispatchQueue.main.sync { willUseFinder?() }
                 var still: [(URL, String)] = []
+                var needFinder: [URL] = []
                 for (u, _) in failed {
                     if !FileManager.default.fileExists(atPath: u.path) { trashed.append(u); continue }
-                    if let why = finderTrash(u) { still.append((u, why)) } else { trashed.append(u) }
+                    let p = u.path
+                    if p.contains("/Library/Containers/") || p.contains("/Library/Group Containers/") {
+                        // 沙盒容器受系统隐私保护，访达也绕不过：需要「完全磁盘访问权限」，
+                        // 走访达只会白白弹一次自动化授权，这里直接给出可操作的指引
+                        still.append((u, "沙盒容器受系统保护：请在系统设置→隐私与安全性→完全磁盘访问权限中开启「启动台」后重试"))
+                    } else {
+                        needFinder.append(u)
+                    }
+                }
+                if !needFinder.isEmpty {
+                    // 访达要弹系统授权框：先藏起启动台窗口、让访达上前，
+                    // 否则全屏窗口把授权框压在下面，用户点不到就「卡死」了
+                    DispatchQueue.main.sync { willUseFinder?() }
+                    for u in needFinder {
+                        if let why = finderTrash(u) { still.append((u, why)) } else { trashed.append(u) }
+                    }
                 }
                 failed = still
             }

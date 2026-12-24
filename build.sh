@@ -28,7 +28,16 @@ fi
 
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-echo "→ 临时签名"
-codesign --force --deep --sign - "$APP"
+echo "→ 签名"
+# 优先用稳定的 Apple Development 证书：完全磁盘访问/自动化等授权能跨版本保留。
+# ad-hoc 签名每编译一次指纹就变，授权反复作废，表现为「每次卸载都要权限」。
+SIGN_ID=$(security find-identity -v -p codesigning 2>/dev/null | grep "Apple Development" | head -1 | awk '{print $2}')
+if [ -n "$SIGN_ID" ]; then
+  codesign --force --deep --sign "$SIGN_ID" "$APP"
+  echo "  · 稳定证书 $SIGN_ID"
+else
+  codesign --force --deep --sign - "$APP"
+  echo "  · 无稳定证书，退回 ad-hoc"
+fi
 
 echo "✓ 完成：$(pwd)/$APP"
