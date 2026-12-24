@@ -94,6 +94,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 自己画的「输入名字」卡片（NSAlert 在全屏窗口上会被压到后面，用不了）
     private var promptBox: PromptBox?
     private var uninstallBox: UninstallBox?
+    /// 正在等访达的系统授权框：窗口已藏起，失焦时绝不能再抢回焦点
+    var awaitingFinderAuth = false
     private var glassTransparency: Double = 100
     /// 文件夹内页单独一条通透度，和主面板互不影响
     private var folderGlassTransparency: Double = 70
@@ -3574,7 +3576,16 @@ final class LaunchpadView: NSView, NSDraggingSource {
         box.onDone = { [weak self] in self?.dismissUninstall() }
         box.onConfirm = { [weak self] includeLeftovers in
             guard let self else { return }
-            AppUninstaller.execute(plan, includeLeftovers: includeLeftovers) { outcome in
+            AppUninstaller.execute(plan, includeLeftovers: includeLeftovers, willUseFinder: {
+                // 等访达授权期间：藏起全屏窗口让系统授权框露出来，并压住失焦自动抢焦点
+                self.awaitingFinderAuth = true
+                self.window?.orderOut(nil)
+                NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+                    .first?.activate(options: [.activateAllWindows])
+            }) { outcome in
+                self.awaitingFinderAuth = false
+                self.window?.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
                 let movedApp = outcome.trashed.contains {
                     $0.standardizedFileURL.path == plan.appURL.standardizedFileURL.path
                 }

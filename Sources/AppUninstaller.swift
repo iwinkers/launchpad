@@ -182,6 +182,7 @@ enum AppUninstaller {
 
     /// 全部交给废纸篓。先退应用、再停掉它注册的登录项/守护进程，最后一次性回收。
     static func execute(_ plan: Plan, includeLeftovers: Bool,
+                        willUseFinder: (() -> Void)? = nil,
                         completion: @escaping (Outcome) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             quitRunning(bundleID: plan.bundleID, appURL: plan.appURL)
@@ -216,6 +217,9 @@ enum AppUninstaller {
             // 权限不够的（App Store 装的 root 本体、受 TCC 保护的沙盒容器等）
             // 交给访达兜底：它会弹系统授权框，同样只进废纸篓、不直接删除
             if !failed.isEmpty {
+                // 访达要弹系统授权框：先藏起启动台窗口、让访达上前，
+                // 否则全屏窗口把授权框压在下面，用户点不到就「卡死」了
+                DispatchQueue.main.sync { willUseFinder?() }
                 var still: [(URL, String)] = []
                 for (u, _) in failed {
                     if !FileManager.default.fileExists(atPath: u.path) { trashed.append(u); continue }
@@ -233,35 +237,38 @@ enum AppUninstaller {
     }
 
     /// 访达兜底：recycle 动不了的 root 本体/受保护容器，访达能弹系统授权框处理。
-    /// 返回 nil 表示已进废纸篓；否则返回给用户看的失败原因。
+    /// 用 osascript 子进程跑，主线程完全不被占住；返回 nil 表示已进废纸篓。
     private static func finderTrash(_ url: URL) -> String? {
         let escaped = url.path
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
-        let source = """
+        let script = """
         tell application "Finder"
-            with timeout of 300 seconds
+            with timeout of 280 seconds
                 delete (POSIX file "\(escaped)" as alias)
             end timeout
         end tell
         """
-        var ok = false
-        var message = "访达未能移到废纸篓"
-        let work = {
-            var err: NSDictionary?
-            if let script = NSAppleScript(source: source) {
-                script.executeAndReturnError(&err)
-                if let err {
-                    let code = err[NSAppleScript.errorNumber] as? Int ?? 0
-                    if code == -128 { message = "已取消系统授权" }
-                    else if let m = err[NSAppleScript.errorMessage] as? String { message = m }
-                }
-            }
-            ok = !FileManager.default.fileExists(atPath: url.path)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        proc.standardOutput = Pipe()
+        do { try proc.run() } catch { return "无法调用访达" }
+        // 看门狗：授权框等用户点按也算在内，超时就收场，绝不无限等
+        let deadline = Date().addingTimeInterval(300)
+        while proc.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        if proc.isRunning {
+            proc.terminate()
+            return FileManager.default.fileExists(atPath: url.path) ? "访达授权超时" : nil
         }
-        // NSAppleScript 必须在主线程跑；授权框等用户点按的时间也算在内
-        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
-        return ok ? nil : message
+        if !FileManager.default.fileExists(atPath: url.path) { return nil }
+        let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if errText.contains("-128") { return "已取消系统授权" }
+        if errText.contains("-1743") { return "未授权控制访达（系统设置→隐私与安全性→自动化）" }
+        let trimmed = errText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "访达未能移到废纸篓" : trimmed
     }
 
     private static func isLaunchJob(_ url: URL) -> Bool {
