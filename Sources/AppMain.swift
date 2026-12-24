@@ -236,11 +236,11 @@ final class LaunchpadController: NSObject {
         return NSPoint(x: x, y: y)
     }
 
-    /// 上次的位置还在某块屏幕里（露出足够多）才沿用
+    /// 上次的位置必须能整块放进某块屏幕才沿用。
+    /// 只看中心点的话，换屏/改分辨率后会把卡片硬 clamp 到屏幕角上，看着像跑偏了。
     private func isUsable(origin: NSPoint, size: NSSize) -> Bool {
         let rect = NSRect(origin: origin, size: size)
-        let probe = NSPoint(x: rect.midX, y: rect.midY)
-        return NSScreen.screens.contains { NSMouseInRect(probe, $0.visibleFrame, false) }
+        return NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -24, dy: -24).contains(rect) }
     }
 
     private func rememberWindowOrigin() {
@@ -517,6 +517,14 @@ final class LaunchpadController: NSObject {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
                 self?.contentView.debugLiftOutTest()
+            }
+        }
+
+        // 仅用于验证：LP_TEST_UNINSTALL=1 直接弹出卸载确认卡片（不点确认就不会真删）
+        if ProcessInfo.processInfo.environment["LP_TEST_UNINSTALL"] == "1" {
+            let path = ProcessInfo.processInfo.environment["LP_UNINSTALL_PATH"] ?? "/Applications/iDaily.app"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                self?.contentView.debugUninstallProbe(path: path)
             }
         }
 
@@ -977,8 +985,9 @@ final class LaunchpadController: NSObject {
             }
             // 设置面板/提示框开着时点到桌面（焦点被系统抢走）：只收那一层，窗口留着。
             // 以前这里直接 hide，表现是「点面板外，设置关了、启动台也关了」
-            if self.contentView.hasOpenSettings || self.contentView.hasOpenPrompt {
-                self.logLife("resign -> closeOverlay only settings=\(self.contentView.hasOpenSettings) prompt=\(self.contentView.hasOpenPrompt)")
+            if self.contentView.hasOpenSettings || self.contentView.hasOpenPrompt
+                || self.contentView.hasOpenUninstall {
+                self.logLife("resign -> closeOverlay only settings=\(self.contentView.hasOpenSettings) prompt=\(self.contentView.hasOpenPrompt) uninstall=\(self.contentView.hasOpenUninstall)")
                 self.contentView.handleOutsideClick()
                 self.reactivateLaunchpad()
                 return
