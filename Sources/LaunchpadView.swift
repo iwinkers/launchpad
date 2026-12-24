@@ -3983,6 +3983,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
             self?.model.launch(path: path)
             self?.onRequestClose?()
         }
+        overlay.onUninstall = { [weak self] path in
+            self?.beginUninstall(path: path)
+        }
         overlay.onLiftOut = { [weak self] path, windowPoint in
             self?.beginFolderLiftOut(folderID: id, path: path, at: windowPoint)
         }
