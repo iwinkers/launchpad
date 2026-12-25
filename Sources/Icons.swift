@@ -218,7 +218,8 @@ final class IconStore {
         // 带上 App 的修改时间：应用升级后旧位图自动失效
         let stamp = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)
             .flatMap { $0 }?.timeIntervalSince1970 ?? 0
-        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v3"
+        // v4：旧版曾把深色位图写进浅色桶，升版本号让所有机器自动作废旧缓存重栅格化
+        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v4"
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in raw.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3

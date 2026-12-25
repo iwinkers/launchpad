@@ -519,6 +519,11 @@ final class LaunchpadController: NSObject {
                 let dark = self.contentView.isDark
                 let store = IconStore.shared.isDark
                 let msg = IconStore.shared.debugIconBrightness(for: "/System/Applications/Messages.app")
+                if let im = IconStore.shared.cachedIcon(for: "/System/Applications/Messages.app"),
+                   let rep = im.representations.first as? NSBitmapImageRep,
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: "/tmp/lp_msg.png"))
+                }
                 FileHandle.standardError.write("[LPAPPEAR] view dark=\(dark) store dark=\(store) msgMean=\(String(format: "%.1f", msg))\n".data(using: .utf8)!)
             }
         }
