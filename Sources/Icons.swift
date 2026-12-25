@@ -141,12 +141,16 @@ final class IconStore {
 
     private static func loadIcon(path: String, dark: Bool) -> NSImage {
         let file = cacheFile(path: path, dark: dark)
-        // 1) 磁盘缓存命中：直接读 PNG，比向系统要图标再画一遍快一个数量级
-        if let data = try? Data(contentsOf: file),
+        // 磁盘缓存只在「要的外观 == 系统当前外观」时可信：
+        // NSWorkspace 的动态图标是在创建那一刻按系统外观定型的，系统深色时去要浅色版，
+        // 拿回来画的还是深色那套。这种跨外观写盘的位图不能留，否则下次真到那套外观时读到错的。
+        let cacheSafe = dark == systemIsDark
+        if cacheSafe,
+           let data = try? Data(contentsOf: file),
            let image = NSImage(data: data), image.isValid {
             return image
         }
-        // 2) 冷启动：向系统要图标再栅格化，顺手写盘
+        // 冷启动：向系统要图标再栅格化，顺手写盘
         // 系统图标按"取的时候"的外观解析：必须在外观上下文里取，不然深色桶拿到的是浅色版
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         var painted: NSImage?
@@ -161,11 +165,33 @@ final class IconStore {
             paint()
         }
         guard let raster = painted else { return NSWorkspace.shared.icon(forFile: path) }
-        if let rep = raster.representations.first as? NSBitmapImageRep,
-           let png = rep.representation(using: .png, properties: [:]) {
+        // 画出来是空的（一张含 0 个不透明像素的位图）就别写盘，否则空白占位图会一直粘在缓存里
+        guard !isEmptyRaster(raster), let rep = raster.representations.first as? NSBitmapImageRep,
+              let png = rep.representation(using: .png, properties: [:]) else {
+            return NSWorkspace.shared.icon(forFile: path)
+        }
+        if cacheSafe {
             try? png.write(to: file, options: .atomic)
         }
         return raster
+    }
+
+    /// 系统当前是不是深色外观（后台队列里也安全：直接读偏好，不看 NSApp 外观）
+    static var systemIsDark: Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    /// 栅格化结果是不是一整张透明图（渲染失败时会是这样）
+    private static func isEmptyRaster(_ image: NSImage) -> Bool {
+        guard let rep = image.representations.first as? NSBitmapImageRep, let data = rep.bitmapData else { return true }
+        let bpp = max(1, rep.bitsPerPixel / 8)
+        guard bpp == 4 else { return false }
+        for y in stride(from: 0, to: rep.pixelsHigh, by: 4) {
+            for x in stride(from: 0, to: rep.pixelsWide, by: 4) {
+                if data[y * rep.bytesPerRow + x * bpp + 3] > 8 { return false }
+            }
+        }
+        return true
     }
 
     static func rasterize(_ source: NSImage, side: CGFloat, dark: Bool = false) -> NSImage {
@@ -218,8 +244,8 @@ final class IconStore {
         // 带上 App 的修改时间：应用升级后旧位图自动失效
         let stamp = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)
             .flatMap { $0 }?.timeIntervalSince1970 ?? 0
-        // v4：旧版曾把深色位图写进浅色桶，升版本号让所有机器自动作废旧缓存重栅格化
-        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v4"
+        // v5：不再在「跨外观」时读写磁盘缓存，也绝不把空白位图写盘；旧版写错的桶由此作废
+        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v6"
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in raw.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
