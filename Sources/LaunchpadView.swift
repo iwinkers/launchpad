@@ -1095,7 +1095,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 所以图标必须跟系统外观走、缓存按系统外观分桶，才能保证「桶=烘焙外观」永远一致；
     /// themeMode 只控制面板玻璃/文字配色，不决定图标深浅。
     var systemIsDark: Bool {
-        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        // 用偏好读真实系统外观：NSApp.effectiveAppearance 会被窗口/主题外观覆盖污染，
+        // 后台栅格化也拿不到；IconStore.systemIsDark 直接读 AppleInterfaceStyle，主/后台一致。
+        IconStore.systemIsDark
     }
 
     var isDark: Bool {
