@@ -1091,6 +1091,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     // MARK: 主题
 
+    /// 系统真实外观：图标位图由 NSWorkspace 按系统外观烘焙（绘制/App 级外观包法都改不了），
+    /// 所以图标必须跟系统外观走、缓存按系统外观分桶，才能保证「桶=烘焙外观」永远一致；
+    /// themeMode 只控制面板玻璃/文字配色，不决定图标深浅。
+    var systemIsDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
     var isDark: Bool {
         switch themeMode {
         case 1: return false
@@ -1153,7 +1160,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 外观和图标不是一回事：图标位图按外观分桶缓存，必须整套重排
     func refreshThemeIfNeeded() {
         let dark = isDark
-        guard dark != IconStore.shared.isDark else { return }
+        // 图标桶跟系统外观：系统深浅变化时才整套重排（themeMode 变化走 setTheme）
+        guard systemIsDark != IconStore.shared.isDark else { return }
         applyTheme()
         render(animated: false, direction: 0)
         if let overlay = folderOverlay {
@@ -1210,10 +1218,12 @@ final class LaunchpadView: NSView, NSDraggingSource {
         }
 
         let dark = isDark
+        let sysDark = systemIsDark
         let wasDark = IconStore.shared.isDark
-        IconStore.shared.setAppearance(dark: dark)
+        // 图标桶跟系统外观（位图按系统烘焙），不跟 themeMode，避免桶与烘焙外观错位
+        IconStore.shared.setAppearance(dark: sysDark)
         // 换外观会把图标桶清空：立刻重新排后台栅格化，别等翻页时才现取
-        if wasDark != dark { preloadIcons() }
+        if wasDark != sysDark { preloadIcons() }
         layer?.borderWidth = 0
         rimView.isDark = dark
         rimView.needsDisplay = true
