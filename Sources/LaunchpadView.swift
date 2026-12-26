@@ -3578,6 +3578,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 仅用于自测：直接把某个 App 的卸载确认卡片摆出来
     func debugUninstallProbe(path: String) {
         beginUninstall(path: path)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let box = self?.uninstallBox,
+                  let rep = box.bitmapImageRepForCachingDisplay(in: box.bounds) else { return }
+            box.cacheDisplay(in: box.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: URL(fileURLWithPath: "/tmp/lp_uninstall_box.png"))
+            }
+        }
     }
 
     private func presentUninstall(plan: AppUninstaller.Plan, cacheURLs: [URL]) {
