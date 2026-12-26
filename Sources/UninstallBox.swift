@@ -27,13 +27,13 @@ final class UninstallBox: NSView {
     /// 正在移废纸篓时不许被「点外面 / Esc」顺手关掉，免得看不到结果
     var allowsDismiss: Bool { !isBusy }
 
-    static let boxSize = NSSize(width: 486, height: 404)
+    static let boxSize = NSSize(width: 520, height: 404)
 
     /// 清单短就把卡片收矮一点，别留一大片空白
     static func boxSize(for plan: AppUninstaller.Plan) -> NSSize {
         let rows = plan.leftovers.count + 1
-        let listH = min(208, max(76, CGFloat(rows) * 21 + 22))
-        return NSSize(width: 486, height: 112 + listH + 84)
+        let listH = min(224, max(84, CGFloat(rows) * 24 + 22))
+        return NSSize(width: 520, height: 112 + listH + 84)
     }
 
     override var isFlipped: Bool { true }
@@ -64,18 +64,18 @@ final class UninstallBox: NSView {
         plate.wantsLayer = true
         plate.layer?.cornerRadius = 18
         plate.layer?.cornerCurve = .continuous
-        plate.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.9).cgColor
+        plate.layer?.backgroundColor = resolved(NSColor.windowBackgroundColor, 0.92)
         addSubview(plate)
 
         iconView.image = NSWorkspace.shared.icon(forFile: plan.appURL.path)
         iconView.imageScaling = .scaleProportionallyUpOrDown
         addSubview(iconView)
 
-        titleLabel.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         titleLabel.stringValue = "卸载「\(plan.name)」？"
         addSubview(titleLabel)
 
-        detailLabel.font = NSFont.systemFont(ofSize: 12)
+        detailLabel.font = NSFont.systemFont(ofSize: 13)
         detailLabel.textColor = .secondaryLabelColor
         detailLabel.maximumNumberOfLines = 2
         let n = plan.leftovers.count
@@ -85,7 +85,7 @@ final class UninstallBox: NSView {
         addSubview(detailLabel)
 
         checkBox.title = "同时清理配套文件"
-        checkBox.font = NSFont.systemFont(ofSize: 12.5)
+        checkBox.font = NSFont.systemFont(ofSize: 13)
         checkBox.state = n == 0 ? .off : .on
         checkBox.isEnabled = n > 0
         checkBox.target = self
@@ -99,7 +99,7 @@ final class UninstallBox: NSView {
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 10
         scroll.layer?.cornerCurve = .continuous
-        scroll.layer?.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.35).cgColor
+        scroll.layer?.backgroundColor = resolved(NSColor.textBackgroundColor, 0.35)
         textView.isEditable = false
         textView.isSelectable = true
         textView.drawsBackground = false
@@ -112,7 +112,7 @@ final class UninstallBox: NSView {
         addSubview(scroll)
         renderList()
 
-        hintLabel.font = NSFont.systemFont(ofSize: 11)
+        hintLabel.font = NSFont.systemFont(ofSize: 12)
         hintLabel.textColor = .tertiaryLabelColor
         hintLabel.stringValue = "配套文件位于 ~/Library 与 /Library；全部移到废纸篓，随时可以放回来。"
         addSubview(hintLabel)
@@ -120,7 +120,7 @@ final class UninstallBox: NSView {
         confirmButton.title = "移到废纸篓"
         confirmButton.bezelStyle = .rounded
         confirmButton.controlSize = .regular
-        confirmButton.font = NSFont.systemFont(ofSize: 13)
+        confirmButton.font = NSFont.systemFont(ofSize: 14)
         confirmButton.bezelColor = .systemRed
         confirmButton.keyEquivalent = "\r"
         confirmButton.target = self
@@ -130,7 +130,7 @@ final class UninstallBox: NSView {
         cancelButton.title = "取消"
         cancelButton.bezelStyle = .rounded
         cancelButton.controlSize = .regular
-        cancelButton.font = NSFont.systemFont(ofSize: 13)
+        cancelButton.font = NSFont.systemFont(ofSize: 14)
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
@@ -139,7 +139,7 @@ final class UninstallBox: NSView {
 
     private func renderList() {
         let text = NSMutableAttributedString()
-        let body = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let body = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let dim: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: NSColor.secondaryLabelColor]
         let main: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: NSColor.labelColor]
         let para = NSMutableParagraphStyle()
@@ -170,16 +170,37 @@ final class UninstallBox: NSView {
         return full
     }
 
+    /// 动态语义色转 CGColor 会在那一刻定格；必须按当前 effectiveAppearance 重新解析，
+    /// 否则深色系统下卡片底还是浅色、配上深色模式的白字就糊成一片。
+    private func resolved(_ color: NSColor, _ alpha: CGFloat) -> CGColor {
+        var out = color.withAlphaComponent(alpha).cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            out = color.withAlphaComponent(alpha).cgColor
+        }
+        return out
+    }
+
+    private func applyAppearanceColors() {
+        plate.layer?.backgroundColor = resolved(NSColor.windowBackgroundColor, 0.92)
+        scroll.layer?.backgroundColor = resolved(NSColor.textBackgroundColor, 0.35)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyAppearanceColors()
+    }
+
     override func layout() {
         super.layout()
+        applyAppearanceColors()
         backdrop.frame = bounds
         plate.frame = bounds
         let inset: CGFloat = 20
         let width = bounds.width - inset * 2
         iconView.frame = NSRect(x: inset, y: 16, width: 40, height: 40)
-        titleLabel.frame = NSRect(x: inset + 52, y: 18, width: width - 52, height: 20)
-        detailLabel.frame = NSRect(x: inset + 52, y: 40, width: width - 52, height: 32)
-        checkBox.frame = NSRect(x: inset, y: 84, width: width, height: 20)
+        titleLabel.frame = NSRect(x: inset + 52, y: 16, width: width - 52, height: 22)
+        detailLabel.frame = NSRect(x: inset + 52, y: 40, width: width - 52, height: 34)
+        checkBox.frame = NSRect(x: inset, y: 84, width: width, height: 22)
         let listH = bounds.height - 112 - 84
         scroll.frame = NSRect(x: inset, y: 112, width: width, height: listH)
         hintLabel.frame = NSRect(x: inset, y: 112 + listH + 12, width: width, height: 16)
@@ -236,7 +257,7 @@ final class UninstallBox: NSView {
         confirmButton.keyEquivalent = "\r"
 
         let text = NSMutableAttributedString()
-        let body = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let body = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
         let ok: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: NSColor.labelColor]
         let bad: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: NSColor.systemRed]
         let dim: [NSAttributedString.Key: Any] = [.font: body, .foregroundColor: NSColor.secondaryLabelColor]
