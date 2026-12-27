@@ -295,6 +295,8 @@ final class LaunchpadController: NSObject {
 
     func show() {
         logLife("show() called active=\(NSApp.isActive) visible=\(window.isVisible)")
+        // 无论走哪条分支（含收起动画中被唤起、窗口仍可见），重开一律回第一页
+        contentView.resetState()
         if ProcessInfo.processInfo.environment["LP_DEBUG"] == "1" {
             FileHandle.standardError.write("[LP] show()\n".data(using: .utf8)!)
         }
