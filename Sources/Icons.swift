@@ -94,6 +94,10 @@ final class IconStore {
         for path in Set(paths) { schedule(path) }
     }
 
+    /// 取到的其实是系统「无自定义图标」的灰底通用图（应用正在被替换/打包不完整时就会这样）：
+    /// 这种图绝不能写进磁盘缓存，否则应用装好了也一直顶着通用图
+    private var retries: [String: Int] = [:]
+
     private func schedule(_ path: String) {
         lock.lock()
         let key = appearancePrefix + path
@@ -106,15 +110,34 @@ final class IconStore {
         lock.unlock()
 
         queue.async { [weak self] in
-            let image = IconStore.loadIcon(path: path, dark: dark)
+            let (image, generic) = IconStore.loadIcon(path: path, dark: dark)
             guard let self else { return }
             self.lock.lock()
             self.appIcons[key] = image
             self.loading.remove(key)
+            var retry = false
+            if generic {
+                let n = (self.retries[key] ?? 0) + 1
+                self.retries[key] = n
+                // 最多再试 3 次：应用刚被覆盖安装时图标可能还取不到，过一会儿自己就好了
+                retry = n <= 3
+            } else {
+                self.retries[key] = nil
+            }
             // 成员图标到齐了，已合成的文件夹缩略图要作废重算
             self.folderIcons.removeAll()
             self.lock.unlock()
             self.notifyUpdate()
+
+            if retry {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    guard let self else { return }
+                    self.lock.lock()
+                    self.appIcons[key] = nil
+                    self.lock.unlock()
+                    self.schedule(path)
+                }
+            }
         }
     }
 
@@ -139,7 +162,8 @@ final class IconStore {
 
     // MARK: 栅格化（后台线程）
 
-    private static func loadIcon(path: String, dark: Bool) -> NSImage {
+    /// 返回 (图标, 是否为系统通用图)。通用图意味着这颗 App 现在没取到自己的图标。
+    private static func loadIcon(path: String, dark: Bool) -> (NSImage, Bool) {
         let file = cacheFile(path: path, dark: dark)
         // 磁盘缓存只在「要的外观 == 系统当前外观」时可信：
         // NSWorkspace 的动态图标是在创建那一刻按系统外观定型的，系统深色时去要浅色版，
@@ -148,7 +172,7 @@ final class IconStore {
         if cacheSafe,
            let data = try? Data(contentsOf: file),
            let image = NSImage(data: data), image.isValid {
-            return image
+            return (image, false)
         }
         // 冷启动：向系统要图标再栅格化，顺手写盘
         // 系统图标按"取的时候"的外观解析：必须在外观上下文里取，不然深色桶拿到的是浅色版
@@ -164,16 +188,52 @@ final class IconStore {
         } else {
             paint()
         }
-        guard let raster = painted else { return NSWorkspace.shared.icon(forFile: path) }
+        let fallback = NSWorkspace.shared.icon(forFile: path)
+        guard let raster = painted else { return (fallback, true) }
         // 画出来是空的（一张含 0 个不透明像素的位图）就别写盘，否则空白占位图会一直粘在缓存里
         guard !isEmptyRaster(raster), let rep = raster.representations.first as? NSBitmapImageRep,
               let png = rep.representation(using: .png, properties: [:]) else {
-            return NSWorkspace.shared.icon(forFile: path)
+            return (fallback, true)
+        }
+        // 取到的是系统通用图（应用正在被覆盖安装、包还没写全时会出现）：
+        // 不写盘、也不当成正确结果，让调用方稍后重取，免得通用图粘在缓存里永远不走
+        if looksLikeGenericApp(raster) {
+            return (fallback, true)
         }
         if cacheSafe {
             try? png.write(to: file, options: .atomic)
         }
-        return raster
+        return (raster, false)
+    }
+
+    /// 系统「无自定义图标」那张通用 App 图的栅格版，用来比对是不是没取到真图标
+    private static let genericAppRaster: NSImage? = {
+        let generic = NSWorkspace.shared.icon(forFileType: "app")
+        return rasterize(generic, side: rasterSide)
+    }()
+
+    /// 抽样比对：跟系统通用图几乎一模一样就当没取到
+    private static func looksLikeGenericApp(_ image: NSImage) -> Bool {
+        guard let generic = genericAppRaster,
+              let a = image.representations.first as? NSBitmapImageRep,
+              let b = generic.representations.first as? NSBitmapImageRep,
+              let da = a.bitmapData, let db = b.bitmapData,
+              a.pixelsWide == b.pixelsWide, a.pixelsHigh == b.pixelsHigh else { return false }
+        let bpp = max(1, a.bitsPerPixel / 8)
+        let bppB = max(1, b.bitsPerPixel / 8)
+        var diff = 0.0
+        var n = 0.0
+        for y in stride(from: 0, to: a.pixelsHigh, by: 8) {
+            for x in stride(from: 0, to: a.pixelsWide, by: 8) {
+                let ia = y * a.bytesPerRow + x * bpp
+                let ib = y * b.bytesPerRow + x * bppB
+                diff += abs(Double(da[ia]) - Double(db[ib]))
+                    + abs(Double(da[ia + 1]) - Double(db[ib + 1]))
+                    + abs(Double(da[ia + 2]) - Double(db[ib + 2]))
+                n += 3
+            }
+        }
+        return n > 0 && diff / n < 3.0
     }
 
     /// 系统当前是不是深色外观（后台队列里也安全：直接读偏好，不看 NSApp 外观）
@@ -244,13 +304,35 @@ final class IconStore {
         // 带上 App 的修改时间：应用升级后旧位图自动失效
         let stamp = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)
             .flatMap { $0 }?.timeIntervalSince1970 ?? 0
-        // v5：不再在「跨外观」时读写磁盘缓存，也绝不把空白位图写盘；旧版写错的桶由此作废
-        let raw = "\(path)|\(Int(stamp))|\(dark ? 1 : 0)|\(Int(rasterSide))|v6"
+        // 只靠目录时间戳不够：ditto 覆盖安装会沿用源文件的旧时间戳，包换了时间戳没变，旧位图就被一直复用。
+        // 再带上版本号和图标的资源时间，包一换缓存必然换。
+        let raw = "\(path)|\(Int(stamp))|\(bundleStamp(path))|\(dark ? 1 : 0)|\(Int(rasterSide))|v7"
         var hash: UInt64 = 0xcbf29ce484222325
         for byte in raw.utf8 {
             hash = (hash ^ UInt64(byte)) &* 0x100000001b3
         }
         return cacheDirectory.appendingPathComponent(String(hash, radix: 36) + ".png")
+    }
+
+    /// 版本号 + 图标资源最后修改时间（取不到就退化成空串，不影响旧逻辑）
+    private static func bundleStamp(_ path: String) -> String {
+        var version = ""
+        let info = path + "/Contents/Info.plist"
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: info)),
+           let object = try? PropertyListSerialization.propertyList(from: data, format: nil),
+           let dict = object as? [String: Any] {
+            let short = dict["CFBundleShortVersionString"] as? String ?? ""
+            let build = dict["CFBundleVersion"] as? String ?? ""
+            version = "\(short)/\(build)"
+        }
+        var newest = 0.0
+        for rel in ["/Contents/Resources/AppIcon.icns", "/Contents/Resources/Assets.car", "/Contents/Resources/AppIcon-Dark.icns"] {
+            if let date = (try? FileManager.default.attributesOfItem(atPath: path + rel)[.modificationDate] as? Date)
+                .flatMap({ $0 }) {
+                newest = max(newest, date.timeIntervalSince1970)
+            }
+        }
+        return "\(version)|\(Int(newest))"
     }
 
     // MARK: 占位图
