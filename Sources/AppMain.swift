@@ -257,6 +257,24 @@ final class LaunchpadController: NSObject {
         return match ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
+    /// 自检探针：翻到第2页→收起→重开，打印停留页（应为1）
+    func debugPageRestoreProbe() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            self.contentView.turnPage(1)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                self.toggle()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    self.show()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        let p = self.contentView.currentPage
+                        FileHandle.standardError.write("[LPPAGE] after reopen page=\(p)\n".data(using: .utf8)!)
+                    }
+                }
+            }
+        }
+    }
+
     func toggle() {
         if window.isVisible {
             hide("toggle")
@@ -1291,6 +1309,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 controller.show()
             }
+        }
+        // 自检：翻到第2页→收起→重开，应停在第2页而不是回第一页
+        if ProcessInfo.processInfo.environment["LP_TEST_PAGE_RESTORE"] == "1" {
+            controller.debugPageRestoreProbe()
         }
     }
 
