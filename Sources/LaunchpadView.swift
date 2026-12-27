@@ -2873,9 +2873,22 @@ final class LaunchpadView: NSView, NSDraggingSource {
         grid?.cancelDragState()
     }
 
+    /// 收起/重开时清掉交互滚动的残留状态：否则邻页缓存还是旧页的，
+    /// 重开停在记忆页后往回翻会被"到头阻尼"挡住（翻不回去）
+    private func resetInteractiveScroll() {
+        scrollIdleTimer?.invalidate()
+        scrollIdleTimer = nil
+        interactiveActive = false
+        gestureDelta = 0
+        slideOffset = 0
+        for view in neighborGrids.values { view.removeFromSuperview() }
+        neighborGrids.removeAll()
+    }
+
     func resetState() {
         cancelCrossPageDrag()
         closeFolder()
+        resetInteractiveScroll()
         searchBar.setText("")
         query = ""
         page = savedPage

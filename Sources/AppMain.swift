@@ -269,6 +269,11 @@ final class LaunchpadController: NSObject {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                         let p = self.contentView.currentPage
                         FileHandle.standardError.write("[LPPAGE] after reopen page=\(p)\n".data(using: .utf8)!)
+                        self.contentView.interactiveScroll(delta: 600, ended: true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                            let q = self.contentView.currentPage
+                            FileHandle.standardError.write("[LPPAGE] after turn-back page=\(q)\n".data(using: .utf8)!)
+                        }
                     }
                 }
             }
