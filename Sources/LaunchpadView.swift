@@ -1427,12 +1427,48 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     // MARK: 数据
 
-    /// 搜索词变化：过滤主面板并回到第一页
+    /// 搜索词变化：debounce 后过滤主面板并回到第一页。
+    /// 每键都全量打分+重排会顿；停手 ~90ms 再算一次，打字过程不掉帧。
+    private var queryWork: DispatchWorkItem?
     private func applyQuery(_ text: String) {
+        queryWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.commitQuery(text)
+        }
+        queryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
+    }
+
+    private func commitQuery(_ text: String) {
+        // 交叉淡入：先把旧网格拍成一张穿透快照盖在上面，新网格淡入、快照淡出，消除硬跳
+        var oldSnap: PassthroughImageView?
+        if let oldGrid = grid, oldGrid.bounds.width > 1,
+           let rep = oldGrid.bitmapImageRepForCachingDisplay(in: oldGrid.bounds) {
+            oldGrid.cacheDisplay(in: oldGrid.bounds, to: rep)
+            if let cg = rep.cgImage {
+                let iv = PassthroughImageView(frame: oldGrid.frame)
+                iv.image = NSImage(cgImage: cg, size: oldGrid.bounds.size)
+                iv.imageScaling = .scaleAxesIndependently
+                oldSnap = iv
+            }
+        }
         query = text
         page = 0
         selection = 0
         render(animated: false, direction: 0)
+        guard let newGrid = grid, let oldSnap else { return }
+        oldSnap.frame = newGrid.frame
+        pagesContainer.addSubview(oldSnap, positioned: .above, relativeTo: newGrid)
+        newGrid.alphaValue = 0
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            newGrid.animator().alphaValue = 1
+            oldSnap.animator().alphaValue = 0
+        } completionHandler: {
+            oldSnap.removeFromSuperview()
+        }
     }
 
     /// 把焦点交给搜索框（点搜索条、直接敲键盘、⌘F 都走这里）
@@ -3544,20 +3580,32 @@ final class LaunchpadView: NSView, NSDraggingSource {
                            width: size.width,
                            height: size.height)
         box.focusField()
-        // 卡片轻微上浮淡入，和设置面板同一手感
-        box.frame.origin.y -= 8
+        // 缩放+淡入弹出，和卸载确认卡同一手感
+        let full = box.frame
+        let small = full.insetBy(dx: full.width * 0.05, dy: full.height * 0.05)
+        box.frame = small
+        box.alphaValue = 0
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.2
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.70, 0.10, 1.0)
             box.animator().alphaValue = 1
-            box.animator().frame.origin.y += 8
+            box.animator().frame = full
         }
     }
 
     func dismissPrompt() {
         guard let box = promptBox else { return }
         promptBox = nil
-        box.removeFromSuperview()
+        let f = box.frame
+        let shrunk = f.insetBy(dx: f.width * 0.04, dy: f.height * 0.04)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            box.animator().alphaValue = 0
+            box.animator().frame = shrunk
+        } completionHandler: {
+            box.removeFromSuperview()
+        }
     }
 
     // MARK: 卸载应用（本体 + 配套文件一起进废纸篓）
