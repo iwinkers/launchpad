@@ -753,6 +753,41 @@ final class IconGridView: NSView {
         return itemViews.indices.contains(index) ? itemViews[index] : nil
     }
 
+    /// 卸载/重排动画用：记下每颗图标当前 frame（slot.id → frame）
+    func snapshotFrames() -> [String: NSRect] {
+        var m: [String: NSRect] = [:]
+        for v in itemViews { m[v.slot.id] = v.frame }
+        return m
+    }
+
+    /// 卸载移除动画：目标图标向中心缩小+淡出，完成后回调（调用方再重建网格）
+    func animateRemoval(ofSlotID id: String, completion: @escaping () -> Void) {
+        guard let item = itemView(forSlotID: id) else { completion(); return }
+        let f = item.frame
+        let shrunk = f.insetBy(dx: f.width * 0.24, dy: f.height * 0.24)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            item.animator().alphaValue = 0
+            item.animator().frame = shrunk
+        } completionHandler: { completion() }
+    }
+
+    /// 重建后补位动画：仍在的图标从旧位置滑到新位置，和拖拽让位同一手感
+    func animateReflow(from old: [String: NSRect], duration: TimeInterval = 0.32) {
+        for item in itemViews {
+            guard let o = old[item.slot.id] else { continue }
+            let target = item.frame
+            if abs(o.origin.x - target.origin.x) < 0.5, abs(o.origin.y - target.origin.y) < 0.5 { continue }
+            item.frame = o
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = duration
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.33, 0.02, 0.22, 1.0)
+                item.animator().frame = target
+            }
+        }
+    }
+
     func cancelAllInteractions() {
         for view in itemViews { view.cancelInteraction() }
     }

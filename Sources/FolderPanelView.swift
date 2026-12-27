@@ -585,6 +585,9 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
 
     var debugItemViews: [IconItemView] { miniGrid?.allItemViews ?? [] }
 
+    /// 卸载移除/补位动画要拿到内页网格
+    var animationGrid: IconGridView? { miniGrid }
+
     func refresh() {
         guard let updated = model.folder(id: folder.id) else {
             onClose?()
