@@ -194,6 +194,17 @@ final class IconItemView: NSView {
         iconView.image = image
     }
 
+    /// 复用旧格子时刷新标签字色/光晕（主题切换后不重建也能跟上）
+    func updateLabelColors(_ label: NSColor, halo: NSColor) {
+        guard showsLabels else { return }
+        labelField.textColor = label
+        let h = NSShadow()
+        h.shadowColor = halo
+        h.shadowBlurRadius = 4
+        h.shadowOffset = NSSize(width: 0, height: 0)
+        labelField.shadow = h
+    }
+
 
     /// 点开 app 的「确认」动画：图标先弹一下再定格，随后启动台才收起。
     /// 没有这一下，点完就立刻关窗，会让人怀疑到底点没点中。
@@ -800,11 +811,12 @@ final class IconGridView: NSView {
     }
 
     private func rebuild() {
-        itemViews.forEach { $0.removeFromSuperview() }
-        itemViews.removeAll()
-
         frame = NSRect(x: frame.origin.x, y: frame.origin.y, width: metrics.gridWidth, height: metrics.gridHeight)
-
+        // 增量 diff：同 id 的旧格子直接复用（只换位置/图/闭包），不再整页销毁重建。
+        // render 的大头开销就是重建每格的子视图与取图，复用后改选区/换图/补位都几乎零成本。
+        let oldByID: [String: IconItemView] = Dictionary(itemViews.map { ($0.slot.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var newViews: [IconItemView] = []
+        newViews.reserveCapacity(slots.count)
         for (index, slot) in slots.enumerated() {
             let title: String
             let image: NSImage
@@ -816,34 +828,53 @@ final class IconGridView: NSView {
                 title = folder.name
                 image = IconItemView.folderImage(apps: folder.apps, folderID: folder.id)
             }
-
-            let item = IconItemView(
-                slot: slot,
-                index: index,
-                title: title,
-                icon: image,
-                iconSize: iconSize,
-                dragEnabled: supportsDrag,
-                labelColor: labelColor,
-                haloColor: haloColor,
-                showsLabels: showsLabels
-            )
-            item.frame = metrics.cellRect(at: index)
-
-            item.onClick = { [weak self] in self?.onOpen?(slot) }
-            item.onDragUpdate = { [weak self] point in
-                self?.onDragMove?(slot, point)
-                self?.handleDragUpdate(point, sourceID: slot.id, sourceIndex: index)
+            let rect = metrics.cellRect(at: index)
+            if let old = oldByID[slot.id],
+               old.showsLabels == showsLabels, old.iconSize == iconSize,
+               old.dragEnabled == supportsDrag, old.title == title {
+                old.cancelInteraction()
+                old.isDropTarget = false
+                old.isSelected = false
+                old.setIcon(image)
+                old.updateLabelColors(labelColor, halo: haloColor)
+                wire(old, slot: slot, index: index)
+                old.frame = rect
+                newViews.append(old)
+            } else {
+                let item = IconItemView(
+                    slot: slot,
+                    index: index,
+                    title: title,
+                    icon: image,
+                    iconSize: iconSize,
+                    dragEnabled: supportsDrag,
+                    labelColor: labelColor,
+                    haloColor: haloColor,
+                    showsLabels: showsLabels
+                )
+                wire(item, slot: slot, index: index)
+                item.frame = rect
+                addSubview(item)
+                newViews.append(item)
             }
-            item.onDrop = { [weak self] point in
-                self?.handleDrop(point, sourceID: slot.id, sourceIndex: index)
-            }
-            item.onDragCancel = { [weak self] in self?.clearHighlight() }
-            item.menuProvider = { [weak self] in self?.onMenu?(slot) }
-
-            addSubview(item)
-            itemViews.append(item)
         }
+        let keep = Set(slots.map { $0.id })
+        for v in itemViews where !keep.contains(v.slot.id) { v.removeFromSuperview() }
+        itemViews = newViews
+    }
+
+    /// 格子的事件闭包统一接线（复用时按新 index 重接，避免拖拽源序号过期）
+    private func wire(_ item: IconItemView, slot: Slot, index: Int) {
+        item.onClick = { [weak self] in self?.onOpen?(slot) }
+        item.onDragUpdate = { [weak self] point in
+            self?.onDragMove?(slot, point)
+            self?.handleDragUpdate(point, sourceID: slot.id, sourceIndex: index)
+        }
+        item.onDrop = { [weak self] point in
+            self?.handleDrop(point, sourceID: slot.id, sourceIndex: index)
+        }
+        item.onDragCancel = { [weak self] in self?.clearHighlight() }
+        item.menuProvider = { [weak self] in self?.onMenu?(slot) }
     }
 
     /// 仅用于离屏预览：把第 index 个图标画成"松手合成文件夹"的提示状态
