@@ -1680,6 +1680,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 pagesContainer.addSubview(newGrid)
                 grid = newGrid
             }
+            sanitizePageViews()
             return
         }
 
@@ -2882,6 +2883,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         slideOffset = 0
         for view in neighborGrids.values { view.removeFromSuperview() }
         neighborGrids.removeAll()
+        sanitizePageViews()
     }
 
     func resetState() {

@@ -354,6 +354,11 @@ final class LaunchpadController: NSObject {
 
         // 整页放大 + 淡入，和 LaunchOS 的登场一致
         contentView.playOpenAppearance()
+        // 诊断：展开落定后记录页码与容器内页视图摆位，抓"重开显示旧页/孤儿页盖顶"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            self.logLife("post-open page=\(self.contentView.currentPage) \(self.contentView.debugPageViews())")
+        }
 
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
