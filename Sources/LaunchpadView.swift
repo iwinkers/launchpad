@@ -453,6 +453,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
             guard let self else { return }
             self.grid?.refreshIcons()
             self.folderOverlay?.refreshIcons()
+            for neighbor in self.neighborGrids.values { neighbor.refreshIcons() }
         }
 
         if ProcessInfo.processInfo.environment["LP_TEST_GHOST"] == "1" {
@@ -1644,7 +1645,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
         // 只有横向翻页需要新旧两页同时在场，才新建视图
         let reuseCurrent = grid != nil && (!animated || direction == 0)
             && gridMetrics == metrics && gridLabels == showsAppLabels && gridDark == isDark
+        // 同内容重复 render（开面板/焦点/外观回调会连发几次）直接早退，省掉整轮配置+重排
+        let chunkSig = "\(start)|\(selection)|" + chunk.map { $0.id }.joined(separator: ",")
+        if reuseCurrent, !animating, slideRun == nil, !interactiveActive, chunkSig == lastRenderSig {
+            return
+        }
+        lastRenderSig = chunkSig
         let newGrid: IconGridView
+        let tBuild = CACurrentMediaTime()
         if reuseCurrent, let g = grid {
             newGrid = g
         } else {
@@ -1652,13 +1660,20 @@ final class LaunchpadView: NSView, NSDraggingSource {
             gridMetrics = metrics; gridLabels = showsAppLabels; gridDark = isDark
         }
         newGrid.configure(slots: chunk, startIndex: start)
+        Perf.add(reuseCurrent ? "render.reuse" : "render.new", 0)
+        Perf.add("render.build", (CACurrentMediaTime() - tBuild) * 1000)
         let showIndex = selectionVisible && selection >= start && selection < start + chunk.count
         newGrid.setSelectedIndex(showIndex ? selection - start : nil)
         newGrid.frame = gridFrame(metrics: metrics)
 
         dots.update(count: pageCount, current: page)
+        let tLayout = CACurrentMediaTime()
+        // 只强制重排页容器子树；整窗 layout 会连带玻璃材质/顶栏一起重排（实测 avg 37ms），
+        // 其余 chrome 标记脏交给下一轮显示周期即可
         needsLayout = true
-        layoutSubtreeIfNeeded()
+        pagesContainer.needsLayout = true
+        pagesContainer.layoutSubtreeIfNeeded()
+        Perf.add("render.layout", (CACurrentMediaTime() - tLayout) * 1000)
 
         // 上一次滑动还没走完就来了新的翻页：先把它就地结算，再开始新的过渡
         // 注意顺序：必须先结算再取 old，否则 old 可能已经被结算移出层级，动画就落到一个孤儿身上
@@ -1904,6 +1919,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var neighborDark: Bool?
     /// 主面板快照的内容签名：签名不变就不作废缓存，开合文件夹不再重拍整窗
     private var backdropSig: String?
+    /// 上一次 render 的页内容签名：同内容重复 render 早退
+    private var lastRenderSig: String?
 
     /// 触控板滚动：页面跟手位移，松手吸附到相邻页或回弹
     func interactiveScroll(delta: CGFloat, ended: Bool) {

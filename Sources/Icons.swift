@@ -97,6 +97,8 @@ final class IconStore {
     /// 取到的其实是系统「无自定义图标」的灰底通用图（应用正在被替换/打包不完整时就会这样）：
     /// 这种图绝不能写进磁盘缓存，否则应用装好了也一直顶着通用图
     private var retries: [String: Int] = [:]
+    /// 正在后台合成的文件夹缩略图键，避免重复排合成任务
+    private var composing: Set<String> = []
 
     private func schedule(_ path: String) {
         lock.lock()
@@ -369,6 +371,7 @@ final class IconStore {
         let key = appearancePrefix + String(format: "p%.2f-", plateAlpha) + folderID.uuidString + "-" + apps.joined(separator: "|")
         let cached = folderIcons[key]
         let ready = apps.allSatisfy { appIcons[appearancePrefix + $0] != nil }
+        let busy = composing.contains(key)
         lock.unlock()
         if let cached { return cached }
         // 成员图标还在后台栅格化：先给个底，等它们到齐再合成
@@ -376,7 +379,22 @@ final class IconStore {
             for path in apps { schedule(path) }
             return placeholderFolder
         }
+        // 合成一次约 8ms×文件夹数，放主线程会卡开面板；改后台合成，先给占位、好了通知换图
+        if !busy {
+            lock.lock(); composing.insert(key); lock.unlock()
+            queue.async { [weak self] in
+                guard let self else { return }
+                _ = self.composeFolder(apps: apps, folderID: folderID,
+                                       plateAlpha: plateAlpha, strokeAlpha: strokeAlpha, key: key)
+                self.lock.lock(); self.composing.remove(key); self.lock.unlock()
+                self.notifyUpdate()
+            }
+        }
+        return placeholderFolder
+    }
 
+    private func composeFolder(apps: [String], folderID: UUID, plateAlpha: CGFloat, strokeAlpha: CGFloat, key: String) -> NSImage {
+        let tCompose = ProcessInfo.processInfo.systemUptime
         let size: CGFloat = 256
         let image = NSImage(size: NSSize(width: size, height: size))
         image.lockFocus()
@@ -441,6 +459,7 @@ final class IconStore {
         }
 
         image.unlockFocus()
+        Perf.add("folderCompose", (ProcessInfo.processInfo.systemUptime - tCompose) * 1000)
 
         lock.lock()
         folderIcons[key] = image
