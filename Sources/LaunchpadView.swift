@@ -3755,7 +3755,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         box.alphaValue = 0
         box.focus()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.2
+            ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.70, 0.10, 1.0)
             box.animator().alphaValue = 1
             box.animator().frame = full
@@ -3768,7 +3768,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         let f = box.frame
         let shrunk = f.insetBy(dx: f.width * 0.04, dy: f.height * 0.04)
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.22
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             box.animator().alphaValue = 0
             box.animator().frame = shrunk
