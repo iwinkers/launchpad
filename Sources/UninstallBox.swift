@@ -250,6 +250,17 @@ final class UninstallBox: NSView {
             : "成功 \(count) 项，失败 \(outcome.failed.count) 项，详情见下面清单。"
         checkBox.isHidden = true
         hintLabel.stringValue = movedApp ? "启动台已移除该图标。" : "应用仍在原处，可稍后重试。"
+        // 权限类失败（多为 ~/Library 受保护容器）：引导授一次完全磁盘访问，并直接打开设置页
+        let permFail = outcome.failed.contains {
+            let d = $0.1.lowercased()
+            return d.contains("permission") || d.contains("permitted") || $0.1.contains("权限")
+        }
+        if permFail {
+            hintLabel.stringValue = "部分文件因权限未清理：已打开完全磁盘访问设置，授权「启动台」后重试。"
+            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                NSWorkspace.shared.open(u)
+            }
+        }
         confirmButton.title = "好"
         confirmButton.bezelColor = nil
         confirmButton.isEnabled = true

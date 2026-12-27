@@ -1452,6 +1452,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
     }
 
     private func commitQuery(_ text: String) {
+        // 查询没变就不重渲染、不拍快照（debounce 后仍可能收到重复提交）
+        if text == query, grid != nil { return }
         // 交叉淡入：先把旧网格拍成一张穿透快照盖在上面，新网格淡入、快照淡出，消除硬跳
         var oldSnap: PassthroughImageView?
         if let oldGrid = grid, oldGrid.bounds.width > 1,
@@ -1611,7 +1613,6 @@ final class LaunchpadView: NSView, NSDraggingSource {
     }
 
     func render(animated: Bool, direction: Int, duration: TimeInterval? = nil) {
-        panelBackdropCache = nil
         updateUndoButton()
         let t0 = CACurrentMediaTime()
         defer {
@@ -1629,6 +1630,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         }
         let metrics = launchpadMetrics(for: gridAreaSize)
         let slots = currentSlots()
+        // 快照脏标记：内容/页/查询/外观/尺寸真变了才作废，开合文件夹复用缓存不重拍整窗
+        let sig = "\(page)|\(query)|\(isDark)|\(showsAppLabels)|\(bounds.size)|" + slots.map { $0.id }.joined(separator: ",")
+        if backdropSig != sig { panelBackdropCache = nil; backdropSig = sig }
         pageCount = max(1, Int(ceil(Double(max(slots.count, 1)) / Double(metrics.perPage))))
         page = min(max(page, 0), pageCount - 1)
         selection = min(max(selection, 0), max(slots.count - 1, 0))
@@ -1636,7 +1640,17 @@ final class LaunchpadView: NSView, NSDraggingSource {
         let start = page * metrics.perPage
         let chunk = Array(slots.dropFirst(start).prefix(metrics.perPage))
 
-        let newGrid = makeGrid(metrics: metrics)
+        // 非翻页渲染（搜索/选区/补位/换图）原地复用当前页视图走增量 diff，不再整页销毁重建；
+        // 只有横向翻页需要新旧两页同时在场，才新建视图
+        let reuseCurrent = grid != nil && (!animated || direction == 0)
+            && gridMetrics == metrics && gridLabels == showsAppLabels && gridDark == isDark
+        let newGrid: IconGridView
+        if reuseCurrent, let g = grid {
+            newGrid = g
+        } else {
+            newGrid = makeGrid(metrics: metrics)
+            gridMetrics = metrics; gridLabels = showsAppLabels; gridDark = isDark
+        }
         newGrid.configure(slots: chunk, startIndex: start)
         let showIndex = selectionVisible && selection >= start && selection < start + chunk.count
         newGrid.setSelectedIndex(showIndex ? selection - start : nil)
@@ -1660,9 +1674,11 @@ final class LaunchpadView: NSView, NSDraggingSource {
         }
 
         guard animated, direction != 0 else {
-            old.removeFromSuperview()
-            pagesContainer.addSubview(newGrid)
-            grid = newGrid
+            if old !== newGrid {
+                old.removeFromSuperview()
+                pagesContainer.addSubview(newGrid)
+                grid = newGrid
+            }
             return
         }
 
@@ -1879,6 +1895,15 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 上一次关掉的面板：同内容再打开直接复用，省掉整块重建（约 30ms）
     private var reusableFolderPanel: FolderPanelView?
     private var reusableFolderPanelKey = ""
+    /// 当前页/邻页视图复用判据：尺寸档位或外观/标签开关变了才重建，否则原地 diff 重配置
+    private var gridMetrics: GridMetrics?
+    private var gridLabels: Bool?
+    private var gridDark: Bool?
+    private var neighborMetrics: GridMetrics?
+    private var neighborLabels: Bool?
+    private var neighborDark: Bool?
+    /// 主面板快照的内容签名：签名不变就不作废缓存，开合文件夹不再重拍整窗
+    private var backdropSig: String?
 
     /// 触控板滚动：页面跟手位移，松手吸附到相邻页或回弹
     func interactiveScroll(delta: CGFloat, ended: Bool) {
@@ -1926,25 +1951,35 @@ final class LaunchpadView: NSView, NSDraggingSource {
         let metrics = launchpadMetrics(for: gridAreaSize)
         let slots = currentSlots()
         let width = pagesContainer.bounds.width > 1 ? pagesContainer.bounds.width : pageStepWidth
-        for view in neighborGrids.values { view.removeFromSuperview() }
-        neighborGrids.removeAll()
+        // 尺寸档位/外观/标签开关没变就保留邻页视图原地 diff 重配置，翻页不再整页重建
+        let reuseOK = neighborMetrics == metrics && neighborLabels == showsAppLabels && neighborDark == isDark
+        if !reuseOK {
+            for view in neighborGrids.values { view.removeFromSuperview() }
+            neighborGrids.removeAll()
+        }
+        neighborMetrics = metrics; neighborLabels = showsAppLabels; neighborDark = isDark
         guard let current = grid else { return }
         let base = pageBaseX
         placePage(current, offset: 0, base: base)
 
         for step in [-1, 1] {
             let target = page + step
-            guard target >= 0, target < pageCount else { continue }
+            guard target >= 0, target < pageCount else {
+                neighborGrids[step]?.removeFromSuperview(); neighborGrids[step] = nil; continue
+            }
             let start = target * metrics.perPage
             let chunk = Array(slots.dropFirst(start).prefix(metrics.perPage))
-            guard !chunk.isEmpty else { continue }
-            let view = makeGrid(metrics: metrics)
+            guard !chunk.isEmpty else {
+                neighborGrids[step]?.removeFromSuperview(); neighborGrids[step] = nil; continue
+            }
+            let view = neighborGrids[step] ?? makeGrid(metrics: metrics)
             view.configure(slots: chunk, startIndex: start)
             view.frame = gridFrame(metrics: metrics)
+            if view.superview !== pagesContainer {
+                pagesContainer.addSubview(view, positioned: .below, relativeTo: current)
+            }
             placePage(view, offset: CGFloat(step) * width, base: base)
-            pagesContainer.addSubview(view, positioned: .below, relativeTo: current)
             neighborGrids[step] = view
-            placePage(view, offset: CGFloat(step) * width, base: base)
         }
     }
 

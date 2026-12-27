@@ -124,8 +124,9 @@ final class IconStore {
             } else {
                 self.retries[key] = nil
             }
-            // 成员图标到齐了，已合成的文件夹缩略图要作废重算
-            self.folderIcons.removeAll()
+            // 成员图标到齐了，只作废「含该成员」的文件夹缩略图；不再连坐清空所有文件夹，
+            // 冷启动上百颗图标陆续到齐时避免反复重合成无关文件夹
+            self.folderIcons = self.folderIcons.filter { !$0.key.contains(path) }
             self.lock.unlock()
             self.notifyUpdate()
 

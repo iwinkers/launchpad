@@ -3,7 +3,7 @@ import Foundation
 
 // MARK: - 网格度量
 
-struct GridMetrics {
+struct GridMetrics: Equatable {
     let cols: Int
     let rows: Int
     let cellWidth: CGFloat

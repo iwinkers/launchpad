@@ -12,6 +12,10 @@ final class AppModel: ObservableObject {
     private let storeKey = "LaunchpadLayout.v1"
     private var pinyinCache: [String: String] = [:]
     private var initialsCache: [String: String] = [:]
+    /// Finder 本地化显示名（如 Messages→信息）：bundle 名拿不到中文时靠它命中中文搜索
+    private var localNameCache: [String: String] = [:]
+    private var localPinyinCache: [String: String] = [:]
+    private var localInitialsCache: [String: String] = [:]
     private var scanOrder: [String] = []
 
     /// 云端布局被套用后回调（用来刷新界面）
@@ -91,6 +95,9 @@ final class AppModel: ObservableObject {
         var order: [String] = []
         pinyinCache.removeAll()
         initialsCache.removeAll()
+        localNameCache.removeAll()
+        localPinyinCache.removeAll()
+        localInitialsCache.removeAll()
         for info in scanned {
             map[info.path] = info
             order.append(info.path)
@@ -100,6 +107,7 @@ final class AppModel: ObservableObject {
         apps = map
         scanOrder = order
         scanCount = order.count
+        refreshLocalizedNames()
 
         if let saved = loadSaved() {
             slots = merge(saved: saved, order: order)
@@ -411,12 +419,62 @@ final class AppModel: ObservableObject {
         return hits.map { $0.slot }
     }
 
+    /// 系统 App 的 bundle 里拿不到中文名（Messages 的 zh 资源是空的），Finder/Spotlight 才有「信息」。
+    /// 后台一次 mdls 批量取显示名作中文别名，回填后中文/拼音搜索就能命中。
+    private func refreshLocalizedNames() {
+        let paths = scanOrder.filter { FileManager.default.fileExists(atPath: $0) }
+        guard !paths.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/mdls")
+            proc.arguments = ["-name", "kMDItemDisplayName"] + paths
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            do { try proc.run() } catch { return }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let out = String(data: data, encoding: .utf8) ?? ""
+            var names: [String] = []
+            for line in out.split(separator: "\n") {
+                guard let r = line.range(of: "kMDItemDisplayName = ") else { continue }
+                var v = String(line[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if v.hasPrefix("\""), v.hasSuffix("\""), v.count >= 2 { v = String(v.dropFirst().dropLast()) }
+                names.append(v)
+            }
+            guard names.count == paths.count else { return }
+            var alias: [String: String] = [:]
+            for (p, n) in zip(paths, names) where !n.isEmpty && n != "null" { alias[p] = n }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                for (p, n) in alias {
+                    self.localNameCache[p] = n
+                    self.localPinyinCache[p] = launchpadPinyin(n)
+                    self.localInitialsCache[p] = launchpadInitials(n)
+                }
+            }
+        }
+    }
+
     private func appScore(path: String, tokens: [String]) -> Int? {
         guard let info = apps[path] else { return nil }
-        return textScore(info.name,
-                         tokens: tokens,
-                         pinyin: pinyinCache[path],
-                         initials: initialsCache[path])
+        let base = textScore(info.name,
+                             tokens: tokens,
+                             pinyin: pinyinCache[path],
+                             initials: initialsCache[path])
+        // bundle 名可能是英文（Messages），Finder 本地化名才是中文（信息）；两路都试取高分
+        let loc = localNameCache[path] ?? info.name
+        guard loc != info.name else { return base }
+        let alt = textScore(loc,
+                            tokens: tokens,
+                            pinyin: localPinyinCache[path],
+                            initials: localInitialsCache[path])
+        switch (base, alt) {
+        case let (b?, a?): return max(b, a)
+        case let (b?, nil): return b
+        case let (nil, a?): return a
+        default: return nil
+        }
     }
 
     /// 每个关键词都要命中（多词是「并且」），命中分相加
