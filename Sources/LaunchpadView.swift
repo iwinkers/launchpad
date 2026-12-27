@@ -3743,6 +3743,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         addSubview(dimView, positioned: .above, relativeTo: nil)
         dimView.frame = bounds
         dimView.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: isDark ? 0.38 : 0.26).cgColor
+        // 打断上一次收起遗留的遮罩淡出动画，确保开卡片时遮罩是不透明的
+        dimView.layer?.removeAllAnimations()
+        dimView.alphaValue = 1
         addSubview(box, positioned: .above, relativeTo: nil)
         uninstallBox = box
         let size = UninstallBox.boxSize(for: plan)
@@ -3772,6 +3775,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             box.animator().alphaValue = 0
             box.animator().frame = shrunk
+            // 遮罩随卡片一起淡出：否则收起瞬间图标从「被压暗」硬跳回「全亮」，看着就是闪一下
+            dimView.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             box.removeFromSuperview()
             // 若紧接着又开了新卡片，压暗层归新卡片管，这里不要还原
@@ -3781,7 +3786,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
             self.dimView.removeFromSuperview()
             self.addSubview(self.dimView, positioned: .below, relativeTo: self.pagesContainer)
             self.dimView.frame = self.bounds
+            self.dimView.alphaValue = 0
             self.applyScrim()
+            // 常规遮罩再淡入，避免背景浓度突变二次闪
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.dimView.animator().alphaValue = 1
+            }
         }
     }
 
