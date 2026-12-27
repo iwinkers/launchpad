@@ -1045,33 +1045,18 @@ final class LaunchpadView: NSView, NSDraggingSource {
         if let cached = panelBackdropCache { return cached }
         let t0 = CACurrentMediaTime()
         defer { Perf.add("snapshotBehindPanel", (CACurrentMediaTime() - t0) * 1000) }
-        guard let rep = bitmapImageRepForCachingDisplay(in: bounds) else { return nil }
+        // 直接按半分辨率采样：points 全尺寸、像素半尺寸，cacheDisplay 一步到位，
+        // 不再全分辨率拍完再缩（实测整窗全分辨率一次 ~158ms，半分辨率约 1/4）
+        let hw = max(1, Int(bounds.width * 0.5))
+        let hh = max(1, Int(bounds.height * 0.5))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: hw, pixelsHigh: hh,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 32) else { return nil }
+        rep.size = bounds.size
         cacheDisplay(in: bounds, to: rep)
-        let scaled: NSBitmapImageRep?
-        if let src = rep.cgImage {
-            let w = max(1, Int(Double(src.width) * 0.5))
-            let h = max(1, Int(Double(src.height) * 0.5))
-            if let ctx = CGContext(
-                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
-            ) {
-                ctx.interpolationQuality = .medium
-                ctx.draw(src, in: CGRect(x: 0, y: 0, width: w, height: h))
-                scaled = ctx.makeImage().flatMap { NSBitmapImageRep(cgImage: $0) }
-            } else {
-                scaled = nil
-            }
-        } else {
-            scaled = nil
-        }
         let image = NSImage(size: bounds.size)
-        if let scaled {
-            scaled.size = bounds.size
-            image.addRepresentation(scaled)
-        } else {
-            image.addRepresentation(rep)
-        }
+        image.addRepresentation(rep)
         panelBackdropCache = image
         return image
     }
@@ -1674,6 +1659,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         pagesContainer.needsLayout = true
         pagesContainer.layoutSubtreeIfNeeded()
         Perf.add("render.layout", (CACurrentMediaTime() - tLayout) * 1000)
+        schedulePrewarmBackdrop()
 
         // 上一次滑动还没走完就来了新的翻页：先把它就地结算，再开始新的过渡
         // 注意顺序：必须先结算再取 old，否则 old 可能已经被结算移出层级，动画就落到一个孤儿身上
@@ -1921,6 +1907,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var backdropSig: String?
     /// 上一次 render 的页内容签名：同内容重复 render 早退
     private var lastRenderSig: String?
+    private var backdropPrewarmWork: DispatchWorkItem?
 
     /// 触控板滚动：页面跟手位移，松手吸附到相邻页或回弹
     func interactiveScroll(delta: CGFloat, ended: Bool) {
@@ -2980,10 +2967,34 @@ final class LaunchpadView: NSView, NSDraggingSource {
             window.animator().alphaValue = 1
         }, completionHandler: nil)
         // 兜底：万一动画被系统吞掉，到点把 alpha 钉到 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { [weak window] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration + 0.02) { [weak self, weak window] in
             window?.alphaValue = 1
+            // 登场走完、内容已 settles：趁空闲把整窗背景快照拍好，开文件夹就不再卡首拍
+            self?.prewarmBackdrop()
         }
         playContentStaggerIn()
+    }
+
+    /// 面板还藏着时先把当前页格子建好：冷开那 ~50ms 建格开销移到隐藏期，展开即现成
+    func prewarmIfNeeded() {
+        guard let window, !window.isVisible else { return }
+        guard grid == nil, model.scanCount > 0 else { return }
+        render(animated: false, direction: 0)
+    }
+
+    /// 空闲期预拍整窗背景快照（开文件夹要用）；动画中/文件夹或卸载卡开着时不拍，避免拍进_transient_层
+    private func prewarmBackdrop() {
+        guard panelBackdropCache == nil, !animating, slideRun == nil,
+              folderOverlay == nil, uninstallBox == nil,
+              let window, window.isVisible else { return }
+        _ = snapshotBehindPanel()
+    }
+
+    private func schedulePrewarmBackdrop() {
+        backdropPrewarmWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.prewarmBackdrop() }
+        backdropPrewarmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
     /// 兜底：动画被系统吞掉时也要把图标和顶部控件钉回可见，绝不能留在「没出现」的状态

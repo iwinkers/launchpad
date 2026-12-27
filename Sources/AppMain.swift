@@ -188,6 +188,10 @@ final class LaunchpadController: NSObject {
         self.hostView = host
         self.contentView = view
         updateCardShadow()
+        // 登录项静默驻留时没人展开面板：趁隐藏空闲把格子建好，之后热键展开即现成
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak view] in
+            view?.prewarmIfNeeded()
+        }
         window.alphaValue = 1
         let scr = NSScreen.main?.frame ?? .zero
         lpLog("geometry window=\(window.frame) screen=\(scr) card=\(String(describing: contentView?.frame)) host=\(String(describing: hostView?.frame))")
@@ -298,6 +302,8 @@ final class LaunchpadController: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         visibleSince = Date()
         becameKeySinceShow = false
+        // 窗口还藏着时先把格子建好，展开动画就不背冷建开销
+        contentView.prewarmIfNeeded()
         contentView.resetState()
         contentView.prepareOpenAppearance()
         // 老系统（毛玻璃兜底）才需要拍屏；系统液态玻璃由系统自己采样，不再申请录屏权限
