@@ -3586,6 +3586,32 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 try? data.write(to: URL(fileURLWithPath: "/tmp/lp_uninstall_box.png"))
             }
         }
+        // 仅自测：自动点确认，配合临时假 App 走完整移除动画+补位+结果卡
+        if ProcessInfo.processInfo.environment["LP_TEST_UNINSTALL_CONFIRM"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                FileHandle.standardError.write("[LPANIM] confirm fire\n".data(using: .utf8)!)
+                self?.uninstallBox?.onConfirm?(false)
+                FileHandle.standardError.write("[LPANIM] confirm returned\n".data(using: .utf8)!)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
+                guard let self else { return }
+                if let box = self.uninstallBox,
+                   let rep = box.bitmapImageRepForCachingDisplay(in: box.bounds) {
+                    box.cacheDisplay(in: box.bounds, to: rep)
+                    if let data = rep.representation(using: .png, properties: [:]) {
+                        try? data.write(to: URL(fileURLWithPath: "/tmp/lp_uninstall_outcome.png"))
+                    }
+                }
+                let rep2 = self.bitmapImageRepForCachingDisplay(in: self.bounds)
+                if let rep2 {
+                    self.cacheDisplay(in: self.bounds, to: rep2)
+                    if let data = rep2.representation(using: .png, properties: [:]) {
+                        try? data.write(to: URL(fileURLWithPath: "/tmp/lp_uninstall_grid.png"))
+                    }
+                }
+                FileHandle.standardError.write("[LPANIM] done dump\n".data(using: .utf8)!)
+            }
+        }
     }
 
     private func presentUninstall(plan: AppUninstaller.Plan, cacheURLs: [URL]) {
@@ -3609,6 +3635,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 // 玻璃正常渲染、结果卡片直接显示。藏窗+激活访达会让窗口长期失活、玻璃发黑看不到卡片。
                 self.awaitingFinderAuth = true
             }) { outcome in
+                if ProcessInfo.processInfo.environment["LP_TEST_UNINSTALL_CONFIRM"] == "1" {
+                    FileHandle.standardError.write("[LPANIM] execute completion trashed=\(outcome.trashed.count)\n".data(using: .utf8)!)
+                }
                 self.awaitingFinderAuth = false
                 // 窗口全程未藏起，这里只需确保焦点回到启动台、玻璃正常渲染
                 if let w = self.window {
@@ -3621,24 +3650,44 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 let movedApp = outcome.trashed.contains {
                     $0.standardizedFileURL.path == plan.appURL.standardizedFileURL.path
                 }
-                if movedApp {
-                    self.model.purgeApp(path: plan.appURL.path)
-                    IconStore.shared.forget(path: plan.appURL.path)
-                    for u in cacheURLs { try? FileManager.default.removeItem(at: u) }
-                    // 文件夹里少了人，内页跟着重画；文件夹被解散掉就直接收起内页
-                    if let overlay = self.folderOverlay {
-                        if self.model.folder(id: overlay.folderID) == nil {
-                            self.closeFolder()
-                        } else {
-                            overlay.refresh()
-                        }
-                    }
-                    self.render(animated: false, direction: 0)
+                let finish: () -> Void = {
+                    box.showOutcome(outcome, includeLeftovers: includeLeftovers)
+                    // render 重画可能把别的层提到卡片上面，这里把压暗层和结果卡片钉回最上层，确保看得到
+                    self.addSubview(self.dimView, positioned: .above, relativeTo: nil)
+                    self.addSubview(box, positioned: .above, relativeTo: nil)
                 }
-                box.showOutcome(outcome, includeLeftovers: includeLeftovers)
-                // render 重画可能把别的层提到卡片上面，这里把压暗层和结果卡片钉回最上层，确保看得到
-                self.addSubview(self.dimView, positioned: .above, relativeTo: nil)
-                self.addSubview(box, positioned: .above, relativeTo: nil)
+                if movedApp {
+                    // 先让被卸载的图标缩小淡出，再重建网格、其余图标滑移补位
+                    let slotID = "app:" + plan.appURL.path
+                    let innerGrid = self.folderOverlay?.animationGrid
+                    let mainOld = self.grid?.snapshotFrames() ?? [:]
+                    let innerOld = innerGrid?.snapshotFrames() ?? [:]
+                    let rebuild = {
+                        self.model.purgeApp(path: plan.appURL.path)
+                        IconStore.shared.forget(path: plan.appURL.path)
+                        for u in cacheURLs { try? FileManager.default.removeItem(at: u) }
+                        // 文件夹里少了人，内页跟着重画；文件夹被解散掉就直接收起内页
+                        if let overlay = self.folderOverlay {
+                            if self.model.folder(id: overlay.folderID) == nil {
+                                self.closeFolder()
+                            } else {
+                                overlay.refresh()
+                            }
+                        }
+                        self.render(animated: false, direction: 0)
+                        self.grid?.animateReflow(from: mainOld)
+                        self.folderOverlay?.animationGrid?.animateReflow(from: innerOld)
+                        finish()
+                    }
+                    let remover = innerGrid?.itemView(forSlotID: slotID) != nil ? innerGrid : self.grid
+                    if let remover {
+                        remover.animateRemoval(ofSlotID: slotID, completion: rebuild)
+                    } else {
+                        rebuild()
+                    }
+                } else {
+                    finish()
+                }
             }
         }
         // 卸载是不可逆操作，先把后面的图标压暗，让清单读得清
@@ -3646,33 +3695,46 @@ final class LaunchpadView: NSView, NSDraggingSource {
         addSubview(dimView, positioned: .above, relativeTo: nil)
         dimView.frame = bounds
         dimView.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: isDark ? 0.38 : 0.26).cgColor
-        box.alphaValue = 0
         addSubview(box, positioned: .above, relativeTo: nil)
         uninstallBox = box
         let size = UninstallBox.boxSize(for: plan)
-        box.frame = NSRect(x: (bounds.width - size.width) / 2,
-                           y: (bounds.height - size.height) / 2,
-                           width: size.width, height: size.height)
+        let full = NSRect(x: (bounds.width - size.width) / 2,
+                          y: (bounds.height - size.height) / 2,
+                          width: size.width, height: size.height)
+        // 缩放+淡入弹出：从略小的中心尺寸长到全尺寸，和系统确认框一个手感
+        let small = full.insetBy(dx: size.width * 0.05, dy: size.height * 0.05)
+        box.frame = small
+        box.alphaValue = 0
         box.focus()
-        box.frame.origin.y -= 8
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.2
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.70, 0.10, 1.0)
             box.animator().alphaValue = 1
-            box.animator().frame.origin.y += 8
+            box.animator().frame = full
         }
     }
 
     func dismissUninstall() {
         guard let box = uninstallBox else { return }
         uninstallBox = nil
-        box.removeFromSuperview()
-        // 压暗层挪回图标下面并恢复常规遮罩浓度：开卡片时它被提到最上层调暗了，
-        // 不还原的话关掉卡片后整个面板还蒙着一层黑，图标都看不清。
-        dimView.removeFromSuperview()
-        addSubview(dimView, positioned: .below, relativeTo: pagesContainer)
-        dimView.frame = bounds
-        applyScrim()
+        let f = box.frame
+        let shrunk = f.insetBy(dx: f.width * 0.04, dy: f.height * 0.04)
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.16
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            box.animator().alphaValue = 0
+            box.animator().frame = shrunk
+        } completionHandler: { [weak self] in
+            box.removeFromSuperview()
+            // 若紧接着又开了新卡片，压暗层归新卡片管，这里不要还原
+            guard let self, self.uninstallBox == nil else { return }
+            // 压暗层挪回图标下面并恢复常规遮罩浓度：开卡片时它被提到最上层调暗了，
+            // 不还原的话关掉卡片后整个面板还蒙着一层黑，图标都看不清。
+            self.dimView.removeFromSuperview()
+            self.addSubview(self.dimView, positioned: .below, relativeTo: self.pagesContainer)
+            self.dimView.frame = self.bounds
+            self.applyScrim()
+        }
     }
 
     // MARK: 更新（清单比对 → 窗内提示卡片 → 一键下载覆盖）
