@@ -127,7 +127,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
     private var isRestarting = false
 
     private var query = ""
-    private var page = UserDefaults.standard.integer(forKey: LaunchpadView.lastPageKey)
+    private var page = 0
     private var pageCount = 1
     private var selection = 0
     private var animating = false
@@ -1453,7 +1453,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
             }
         }
         query = text
-        page = text.isEmpty ? savedPage : 0
+        page = 0
         selection = 0
         render(animated: false, direction: 0)
         guard let newGrid = grid, let oldSnap else { return }
@@ -1621,7 +1621,6 @@ final class LaunchpadView: NSView, NSDraggingSource {
         if backdropSig != sig { panelBackdropCache = nil; backdropSig = sig }
         pageCount = max(1, Int(ceil(Double(max(slots.count, 1)) / Double(metrics.perPage))))
         page = min(max(page, 0), pageCount - 1)
-        rememberPage()
         selection = min(max(selection, 0), max(slots.count - 1, 0))
 
         let start = page * metrics.perPage
@@ -2439,7 +2438,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         if !query.isEmpty {
             searchBar.setText("")
             query = ""
-            page = savedPage
+            page = 0
             selection = 0
             render(animated: false, direction: 0)
             window?.makeFirstResponder(searchBar.textField)
@@ -2891,7 +2890,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         resetInteractiveScroll()
         searchBar.setText("")
         query = ""
-        page = savedPage
+        page = 0
         selection = 0
         selectionVisible = false
         render(animated: false, direction: 0)
@@ -2902,13 +2901,6 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     /// 卡片圆角
     static let cardCornerRadius: CGFloat = 30
-    /// 记住上次停留页：收起/重开/清搜索都回到它，而不是第一页
-    static let lastPageKey = "LaunchpadLastPage"
-    private var savedPage: Int { UserDefaults.standard.integer(forKey: LaunchpadView.lastPageKey) }
-    private func rememberPage() {
-        guard query.isEmpty else { return }
-        UserDefaults.standard.set(page, forKey: LaunchpadView.lastPageKey)
-    }
 
     /// 登场时长：系统实测约 0.17s（60fps 下 10 帧从 0 走到 1）
     /// LP_OPEN_SLOW=倍数 可整体放慢，用于逐帧检查

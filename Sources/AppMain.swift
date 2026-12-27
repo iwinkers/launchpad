@@ -268,11 +268,16 @@ final class LaunchpadController: NSObject {
                     self.show()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                         let p = self.contentView.currentPage
-                        FileHandle.standardError.write("[LPPAGE] after reopen page=\(p)\n".data(using: .utf8)!)
-                        self.contentView.interactiveScroll(delta: 600, ended: true)
+                        FileHandle.standardError.write("[LPPAGE] after reopen page=\(p) (expect 0)\n".data(using: .utf8)!)
+                        self.contentView.interactiveScroll(delta: -600, ended: true)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                             let q = self.contentView.currentPage
-                            FileHandle.standardError.write("[LPPAGE] after turn-back page=\(q)\n".data(using: .utf8)!)
+                            FileHandle.standardError.write("[LPPAGE] forward page=\(q) (expect 1)\n".data(using: .utf8)!)
+                            self.contentView.interactiveScroll(delta: 600, ended: true)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                let r = self.contentView.currentPage
+                                FileHandle.standardError.write("[LPPAGE] back page=\(r) (expect 0)\n".data(using: .utf8)!)
+                            }
                         }
                     }
                 }
@@ -298,6 +303,7 @@ final class LaunchpadController: NSObject {
             if isHiding {
                 isHiding = false
                 shownAt = CACurrentMediaTime()
+                contentView.resetState()
                 contentView.prepareOpenAppearance()
                 contentView.playOpenAppearance()
             }
