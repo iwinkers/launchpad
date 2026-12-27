@@ -113,6 +113,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 刚关过文件夹的这段时间里，点空白不允许关掉启动台（关文件夹那一下只能关文件夹）
     var folderClickGuardUntil: TimeInterval = 0
     private let dimView = ScrimView()
+    /// 卸载卡片专用遮罩：只在这层淡入淡出，常规 dimView 全程不动，避免关卡片时主面板闪
+    private let uninstallDim = ScrimView()
     /// 玻璃边缘：上亮下暗 + 内侧细高光 + 轻微色散
     private let rimView = GlassEdgeView()
     private let searchBar = SearchBarView()
@@ -288,6 +290,15 @@ final class LaunchpadView: NSView, NSDraggingSource {
         dimView.layer?.backgroundColor = NSColor.clear.cgColor
         dimView.autoresizingMask = [.width, .height]
         addSubview(dimView)
+        uninstallDim.wantsLayer = true
+        uninstallDim.layer?.cornerRadius = LaunchpadView.cardCornerRadius
+        uninstallDim.layer?.cornerCurve = .continuous
+        uninstallDim.layer?.masksToBounds = true
+        uninstallDim.layer?.backgroundColor = NSColor.clear.cgColor
+        uninstallDim.autoresizingMask = [.width, .height]
+        uninstallDim.alphaValue = 0
+        uninstallDim.isHidden = true
+        addSubview(uninstallDim)
 
         pagesContainer.wantsLayer = true
         pagesContainer.layer?.masksToBounds = true
@@ -3700,8 +3711,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 }
                 let finish: () -> Void = {
                     box.showOutcome(outcome, includeLeftovers: includeLeftovers)
-                    // render 重画可能把别的层提到卡片上面，这里把压暗层和结果卡片钉回最上层，确保看得到
-                    self.addSubview(self.dimView, positioned: .above, relativeTo: nil)
+                    // render 重画可能把别的层提到卡片上面，这里把卡片遮罩和结果卡片钉回最上层，确保看得到
+                    self.addSubview(self.uninstallDim, positioned: .above, relativeTo: nil)
                     self.addSubview(box, positioned: .above, relativeTo: nil)
                 }
                 if movedApp {
@@ -3738,14 +3749,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
                 }
             }
         }
-        // 卸载是不可逆操作，先把后面的图标压暗，让清单读得清
-        dimView.removeFromSuperview()
-        addSubview(dimView, positioned: .above, relativeTo: nil)
-        dimView.frame = bounds
-        dimView.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: isDark ? 0.38 : 0.26).cgColor
-        // 打断上一次收起遗留的遮罩淡出动画，确保开卡片时遮罩是不透明的
-        dimView.layer?.removeAllAnimations()
-        dimView.alphaValue = 1
+        // 卸载是不可逆操作，先用卡片专用遮罩把后面压暗，让清单读得清；常规 dimView 不动
+        uninstallDim.removeFromSuperview()
+        addSubview(uninstallDim, positioned: .above, relativeTo: nil)
+        uninstallDim.frame = bounds
+        uninstallDim.layer?.backgroundColor = NSColor(calibratedWhite: 0, alpha: isDark ? 0.38 : 0.26).cgColor
+        uninstallDim.layer?.removeAllAnimations()
+        uninstallDim.isHidden = false
+        uninstallDim.alphaValue = 0
         addSubview(box, positioned: .above, relativeTo: nil)
         uninstallBox = box
         let size = UninstallBox.boxSize(for: plan)
@@ -3762,6 +3773,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.70, 0.10, 1.0)
             box.animator().alphaValue = 1
             box.animator().frame = full
+            uninstallDim.animator().alphaValue = 1
         }
     }
 
@@ -3775,25 +3787,15 @@ final class LaunchpadView: NSView, NSDraggingSource {
             ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
             box.animator().alphaValue = 0
             box.animator().frame = shrunk
-            // 遮罩随卡片一起淡出：否则收起瞬间图标从「被压暗」硬跳回「全亮」，看着就是闪一下
-            dimView.animator().alphaValue = 0
+            // 只淡出卡片专用遮罩；常规 dimView 全程不动，主面板不会闪
+            uninstallDim.animator().alphaValue = 0
         } completionHandler: { [weak self] in
             box.removeFromSuperview()
-            // 若紧接着又开了新卡片，压暗层归新卡片管，这里不要还原
+            // 若紧接着又开了新卡片，遮罩归新卡片管，这里不要收
             guard let self, self.uninstallBox == nil else { return }
-            // 压暗层挪回图标下面并恢复常规遮罩浓度：开卡片时它被提到最上层调暗了，
-            // 不还原的话关掉卡片后整个面板还蒙着一层黑，图标都看不清。
-            self.dimView.removeFromSuperview()
-            self.addSubview(self.dimView, positioned: .below, relativeTo: self.pagesContainer)
-            self.dimView.frame = self.bounds
-            self.dimView.alphaValue = 0
-            self.applyScrim()
-            // 常规遮罩再淡入，避免背景浓度突变二次闪
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.18
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                self.dimView.animator().alphaValue = 1
-            }
+            self.uninstallDim.isHidden = true
+            self.uninstallDim.alphaValue = 0
+            self.uninstallDim.removeFromSuperview()
         }
     }
 
