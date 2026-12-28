@@ -698,6 +698,8 @@ final class IconGridView: NSView {
 
     private var slots: [Slot] = []
     private var startIndexValue: Int = 0
+    /// 仅诊断：当前网格承载的起始槽位（验证"页码与内容是否一致"）
+    var debugStartIndex: Int { startIndexValue }
     private var itemViews: [IconItemView] = []
     private var highlightedSlotID: String?
     /// 拖动中的插入缝隙：右侧的图标整体让开一格（iOS 那种让位动画）

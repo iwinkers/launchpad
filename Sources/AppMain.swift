@@ -269,8 +269,7 @@ final class LaunchpadController: NSObject {
                 self.toggle()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     self.show()
-                    // 等过开屏滚动屏蔽期(1.2s)再模拟手势，否则会被屏蔽期挡掉
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                         let p = self.contentView.currentPage
                         FileHandle.standardError.write("[LPPAGE] after reopen page=\(p) (expect 0)\n".data(using: .utf8)!)
                         self.contentView.interactiveScroll(delta: -600, ended: true)
@@ -281,6 +280,20 @@ final class LaunchpadController: NSObject {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
                                 let r = self.contentView.currentPage
                                 FileHandle.standardError.write("[LPPAGE] back page=\(r) (expect 0)\n".data(using: .utf8)!)
+                                // 回归"跟手翻页后重开内容错位"：跟手到第2页→收起→重开，
+                                // 页码与网格起始索引都应为 0
+                                self.contentView.interactiveScroll(delta: -600, ended: true)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                    self.toggle()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                                        self.show()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                                            let s = self.contentView.currentPage
+                                            let g = self.contentView.debugGridStart
+                                            FileHandle.standardError.write("[LPPAGE] reopen-after-interactive page=\(s) gridStart=\(g) (expect 0/0)\n".data(using: .utf8)!)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -2045,6 +2045,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         pageCount = max(1, Int(ceil(Double(max(currentSlots().count, 1)) / Double(metrics.perPage))))
         selection = min(page * metrics.perPage, max(0, currentSlots().count - 1))
         grid = targetGrid
+        // 跟手翻页不走 render，必须作废渲染签名：否则重开时 render 误判"同内容"
+        // 早退，继续显示旧页网格（表现为"重开停在旧页且翻不回去"）
+        lastRenderSig = nil
         dots.update(count: pageCount, current: page)
         slideOffset = 0
         interactiveActive = false
@@ -2453,6 +2456,8 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     /// 供自检探针读当前页
     var currentPage: Int { page }
+    /// 仅诊断：当前网格实际承载的起始槽位（与 page*perPage 对比可抓"页码与内容错位"）
+    var debugGridStart: Int { grid?.debugStartIndex ?? -1 }
 
     /// 滚轮/线式滚动翻页入口：开屏屏蔽期内一律忽略，挡掉收起前残留的滚动尾巴；
     /// 圆点、键盘翻页不走这里，不受屏蔽期影响
@@ -2896,6 +2901,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         slideOffset = 0
         for view in neighborGrids.values { view.removeFromSuperview() }
         neighborGrids.removeAll()
+        lastRenderSig = nil
         sanitizePageViews()
     }
 
@@ -2903,7 +2909,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         cancelCrossPageDrag()
         closeFolder()
         resetInteractiveScroll()
-        scrollGraceUntil = CACurrentMediaTime() + 1.2
+        scrollGraceUntil = CACurrentMediaTime() + 0.35
         searchBar.setText("")
         query = ""
         page = 0
