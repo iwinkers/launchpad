@@ -98,6 +98,9 @@ final class LaunchpadController: NSObject {
     private var scrollAccumulator: CGFloat = 0
     private var lastScrollTime: TimeInterval = 0
     private var lastPageTurnTime: TimeInterval = 0
+    /// 重开后是否已见到一次真正的新手势（.began）。收起前残留的 .changed 序列
+    /// 没有 .began，会被丢弃，避免重开后第一页被旧滑动推走（触控板特有）
+    private var trackpadArmed = false
     private var isHiding = false
     private var visibleSince = Date.distantPast
     /// 全局点击监视：点到窗口外面（桌面、别的 app、另一块屏）也要能关掉
@@ -295,6 +298,8 @@ final class LaunchpadController: NSObject {
 
     func show() {
         logLife("show() called active=\(NSApp.isActive) visible=\(window.isVisible)")
+        // 重开后只认新手势：丢弃收起前残留的触控板 .changed 序列
+        trackpadArmed = false
         // 无论走哪条分支（含收起动画中被唤起、窗口仍可见），重开一律回第一页
         contentView.resetState()
         if ProcessInfo.processInfo.environment["LP_DEBUG"] == "1" {
@@ -937,6 +942,7 @@ final class LaunchpadController: NSObject {
     /// 谁把启动台关掉的：把调用栈栈顶几帧记进生命周期日志，排查「点文件夹却关了」用
     func hide(_ reason: String = "unknown") {
         logLife("hide(\(reason)) stack=\(Thread.callStackSymbols.prefix(5).joined(separator: " ← "))")
+        trackpadArmed = false
         if ProcessInfo.processInfo.environment["LP_DEBUG"] == "1" {
             FileHandle.standardError.write("[LP] hide() from \(Thread.callStackSymbols.prefix(6).joined(separator: " | "))\n".data(using: .utf8)!)
         }
@@ -1303,6 +1309,12 @@ final class LaunchpadController: NSObject {
 
         // 惯性滚动阶段不再驱动翻页：抬手即吸附，和系统启动台一致
         if event.momentumPhase != [] { return }
+
+        // 重开后只认「新手势」：收起前残留的 .changed 序列没有 .began，一律丢弃，
+        // 否则旧滑动会在重开后把第一页推走（触控板特有，鼠标滚轮不受影响）
+        if !trackpadArmed {
+            if event.phase == .began { trackpadArmed = true } else { return }
+        }
 
         let ended = event.phase == .ended || event.phase == .cancelled
         contentView.interactiveScroll(delta: raw, ended: ended)
