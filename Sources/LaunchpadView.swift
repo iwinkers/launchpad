@@ -1912,6 +1912,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     /// 触控板滚动：页面跟手位移，松手吸附到相邻页或回弹
     func interactiveScroll(delta: CGFloat, ended: Bool) {
+        // 重开后的屏蔽期：收起前残留的触控板惯性事件会在重开后才送达，
+        // 不挡掉就会把刚归位的第一页又推走（表现为"重开停在旧页"）
+        guard CACurrentMediaTime() >= scrollGraceUntil else { return }
         guard folderOverlay == nil, query.isEmpty else { return }
         let width = pagesContainer.bounds.width
         guard width > 0, grid != nil else { return }
@@ -2873,6 +2876,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         grid?.cancelDragState()
     }
 
+    /// 重开后的滚动屏蔽截止时刻：挡掉收起前残留的惯性滚动事件
+    private var scrollGraceUntil: CFTimeInterval = 0
+
     /// 收起/重开时清掉交互滚动的残留状态：否则邻页缓存还是旧页的，
     /// 重开停在记忆页后往回翻会被"到头阻尼"挡住（翻不回去）
     private func resetInteractiveScroll() {
@@ -2890,6 +2896,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         cancelCrossPageDrag()
         closeFolder()
         resetInteractiveScroll()
+        scrollGraceUntil = CACurrentMediaTime() + 0.35
         searchBar.setText("")
         query = ""
         page = 0

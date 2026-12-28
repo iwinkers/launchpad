@@ -359,6 +359,10 @@ final class LaunchpadController: NSObject {
             guard let self else { return }
             self.logLife("post-open page=\(self.contentView.currentPage) \(self.contentView.debugPageViews())")
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, self.window.isVisible else { return }
+            self.logLife("post-open-late page=\(self.contentView.currentPage) \(self.contentView.debugPageViews())")
+        }
 
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
