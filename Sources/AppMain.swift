@@ -269,7 +269,8 @@ final class LaunchpadController: NSObject {
                 self.toggle()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     self.show()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    // 等过开屏滚动屏蔽期(1.2s)再模拟手势，否则会被屏蔽期挡掉
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
                         let p = self.contentView.currentPage
                         FileHandle.standardError.write("[LPPAGE] after reopen page=\(p) (expect 0)\n".data(using: .utf8)!)
                         self.contentView.interactiveScroll(delta: -600, ended: true)
@@ -1299,16 +1300,17 @@ final class LaunchpadController: NSObject {
 
         guard raw != 0 else { return }
 
+        // 惯性阶段不驱动翻页（触控板与线式滚轮都适用）：抬手即吸附
+        if event.momentumPhase != [] { return }
+
         if !event.hasPreciseScrollingDeltas {
-            // 传统鼠标滚轮：一格只有 1~10 的量，直接「一格翻一页」
+            // 传统鼠标滚轮：一格只有 1~10 的量，直接「一格翻一页」；
+            // 走 wheelTurnPage 以套用开屏屏蔽期，挡掉残留滚动尾巴
             guard now - lastPageTurnTime > 0.16 else { return }
             lastPageTurnTime = now
-            contentView.turnPage(raw < 0 ? 1 : -1)
+            contentView.wheelTurnPage(raw < 0 ? 1 : -1)
             return
         }
-
-        // 惯性滚动阶段不再驱动翻页：抬手即吸附，和系统启动台一致
-        if event.momentumPhase != [] { return }
 
         // 重开后只认「新手势」：收起前残留的 .changed 序列没有 .began，一律丢弃，
         // 否则旧滑动会在重开后把第一页推走（触控板特有，鼠标滚轮不受影响）

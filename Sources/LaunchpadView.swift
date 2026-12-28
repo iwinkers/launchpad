@@ -2454,6 +2454,13 @@ final class LaunchpadView: NSView, NSDraggingSource {
     /// 供自检探针读当前页
     var currentPage: Int { page }
 
+    /// 滚轮/线式滚动翻页入口：开屏屏蔽期内一律忽略，挡掉收起前残留的滚动尾巴；
+    /// 圆点、键盘翻页不走这里，不受屏蔽期影响
+    func wheelTurnPage(_ direction: Int) {
+        guard CACurrentMediaTime() >= scrollGraceUntil else { return }
+        turnPage(direction)
+    }
+
     func turnPage(_ direction: Int) {
         guard folderOverlay == nil, query.isEmpty else { return }
         let slots = currentSlots()
@@ -2896,7 +2903,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         cancelCrossPageDrag()
         closeFolder()
         resetInteractiveScroll()
-        scrollGraceUntil = CACurrentMediaTime() + 0.35
+        scrollGraceUntil = CACurrentMediaTime() + 1.2
         searchBar.setText("")
         query = ""
         page = 0
