@@ -220,6 +220,8 @@ final class AppModel: ObservableObject {
         var updatedAt: Double
         var device: String
         var slots: [Slot]
+        /// 外观/偏好设置（主题、标签、通透度、遮罩、各处玻璃 alpha），随布局一起跨机同步
+        var settings: [String: SettingValue]?
     }
 
     private var cloudFolderURL: URL? {
@@ -254,12 +256,20 @@ final class AppModel: ObservableObject {
             version: 1,
             updatedAt: Date().timeIntervalSince1970,
             device: Host.current().localizedName ?? "Mac",
-            slots: slots
+            slots: slots,
+            settings: SyncedSettings.collect()
         )
         guard let data = try? JSONEncoder().encode(payload) else { return }
         if (try? data.write(to: url, options: .atomic)) != nil {
             localStamp = payload.updatedAt
         }
+    }
+
+    /// 偏好设置改了之后调用：把本机设置随当前布局一起推到 iCloud。
+    /// 正在套用远端版本时不推，避免云端刚下来的设置被本机旧值盖回去。
+    func pushSettingsToCloud() {
+        guard !applyingRemote else { return }
+        pushCloud()
     }
 
     /// 启动对齐：云端更新就套用，本地更新就上传
@@ -285,6 +295,8 @@ final class AppModel: ObservableObject {
     private func apply(_ cloud: CloudPayload) {
         applyingRemote = true
         slots = merge(saved: cloud.slots, order: scanOrder)
+        // 远端偏好写回本机：落在 applyingRemote 内，pushSettingsToCloud 不会把它再推回去
+        SyncedSettings.apply(cloud.settings)
         applyingRemote = false
         localStamp = cloud.updatedAt
         persistLocal()

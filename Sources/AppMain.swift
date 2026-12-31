@@ -176,8 +176,9 @@ final class LaunchpadController: NSObject {
         view.onRequestClose = { [weak self] in self?.hide() }
         view.onFolderVisibilityChange = { [weak self] open in self?.setFolderCatcher(open) }
         model.onCloudApply = { [weak view] in
-            // 另一台机器改了布局：直接重排当前页
+            // 另一台机器改了布局：直接重排当前页；偏好设置同步下来后一并重载界面
             view?.reloadData()
+            view?.reloadSyncedSettings()
         }
         model.onAppsChanged = { [weak view] in
             // 装了/删了 App：不用 ⌘R，界面自己跟上来

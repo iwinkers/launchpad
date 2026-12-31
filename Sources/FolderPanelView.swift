@@ -654,16 +654,18 @@ final class FolderPanelView: NSView, NSTextFieldDelegate {
         let blockTop = max(16, (panelFrame.height - blockHeight) / 2)
 
         if let grid = miniGrid, !folder.apps.isEmpty {
-            // 左对齐：图标从卡片左侧固定留白开始排，和满 7 列时的左边距一致。
+            // 整块图标在面板内水平居中：列数少（2~3 个图标）时格子宽度远小于面板，
+            // 左对齐会把整块推到左边，标题跟着也就偏到面板左侧，看起来不居中。
+            let gridX = max(FolderPanelView.gridLeftInset, (panelFrame.width - metrics.gridWidth) / 2)
             grid.frame = NSRect(
-                x: FolderPanelView.gridLeftInset,
+                x: gridX,
                 y: blockTop + titleHeight + titleGap,
                 width: metrics.gridWidth,
                 height: metrics.gridHeight
             )
         }
 
-        // 标题跟着图标块的中线走：格子是左对齐的，标题若按面板居中就会偏到图标右边去
+        // 标题始终在面板内水平居中（与图标块同一中线）
         let gridCenterX = miniGrid?.frame.midX ?? panelFrame.width / 2
         let titleWidth = min(panelFrame.width - 48, max(miniGrid?.frame.width ?? 0, 320))
         titleField.frame = NSRect(x: max(12, min(panelFrame.width - 12 - titleWidth, gridCenterX - titleWidth / 2)),

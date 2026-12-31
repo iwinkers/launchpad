@@ -504,6 +504,9 @@ final class LaunchpadView: NSView, NSDraggingSource {
         panel.onLabelsChange = { [weak self] value in
             self?.setShowsAppLabels(value)
         }
+        panel.onTuningChange = { [weak self] in
+            self?.model.pushSettingsToCloud()
+        }
         panel.cloudStatusProvider = { [weak self] in
             self?.model.cloudStatus() ?? (text: "—", ok: false)
         }
@@ -871,12 +874,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
         glassTransparency = max(0, min(100, value))
         UserDefaults.standard.set(glassTransparency, forKey: "LaunchpadGlassTransparency")
         applyGlassTransparency()
+        model.pushSettingsToCloud()
     }
 
     func setFolderGlassTransparency(_ value: Double) {
         folderGlassTransparency = max(0, min(100, value))
         UserDefaults.standard.set(folderGlassTransparency, forKey: "LaunchpadFolderGlassTransparency")
         folderOverlay?.applyTheme(dark: isDark, transparency: folderGlassTransparency, blur: blurStrength)
+        model.pushSettingsToCloud()
     }
 
     /// 灰遮罩强度：0 = 完全透明，50 = 原观感（深 0.26 / 浅 0.14），100 = 明显压暗
@@ -895,6 +900,7 @@ final class LaunchpadView: NSView, NSDraggingSource {
         scrimStrength = max(0, min(100, value))
         UserDefaults.standard.set(scrimStrength, forKey: "LaunchpadScrimStrength")
         applyScrim()
+        model.pushSettingsToCloud()
     }
 
     private func applyBlur() {
@@ -1184,12 +1190,14 @@ final class LaunchpadView: NSView, NSDraggingSource {
         UserDefaults.standard.set(themeMode, forKey: "LaunchpadThemeMode")
         applyTheme()
         render(animated: false, direction: 0)
+        model.pushSettingsToCloud()
     }
 
     private func setShowsAppLabels(_ value: Bool) {
         showsAppLabels = value
         UserDefaults.standard.set(value, forKey: "LaunchpadShowLabels")
         render(animated: false, direction: 0)
+        model.pushSettingsToCloud()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -1542,6 +1550,33 @@ final class LaunchpadView: NSView, NSDraggingSource {
 
     func reloadData() {
         render(animated: false, direction: 0)
+    }
+
+    /// iCloud 把另一台 Mac 的偏好同步下来后，重载本机内存里的偏好并重刷界面。
+    /// 主题、标签、主/文件夹通透度、遮罩强度、六处玻璃 alpha 都随布局跨机一致。
+    func reloadSyncedSettings() {
+        let def = UserDefaults.standard
+        themeMode = (def.object(forKey: "LaunchpadThemeMode") as? Int) ?? 1
+        showsAppLabels = (def.object(forKey: "LaunchpadShowLabels") as? Bool) ?? true
+        glassTransparency = (def.object(forKey: "LaunchpadGlassTransparency") as? Double) ?? 70
+        folderGlassTransparency = (def.object(forKey: "LaunchpadFolderGlassTransparency") as? Double) ?? 70
+        scrimStrength = (def.object(forKey: "LaunchpadScrimStrength") as? Double) ?? 50
+
+        GlassTuning.applyAll()
+        applyTheme()
+        applyGlassTransparency()
+        applyScrim()
+        folderOverlay?.applyTheme(dark: isDark, transparency: folderGlassTransparency, blur: blurStrength)
+        render(animated: false, direction: 0)
+
+        if let panel = settingsPanel {
+            panel.setThemeMode(themeMode)
+            panel.setShowsLabels(showsAppLabels)
+            panel.setTransparency(glassTransparency)
+            panel.setFolderTransparency(folderGlassTransparency)
+            panel.setScrim(scrimStrength)
+            panel.refreshTuningSliders()
+        }
     }
 
     /// 应用目录里新装/删除了 App：重排当前页。

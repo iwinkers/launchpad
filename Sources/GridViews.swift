@@ -1439,6 +1439,8 @@ final class SettingsPanelView: NSView {
     var onThemeChange: ((Int) -> Void)?
     var onLabelsChange: ((Bool) -> Void)?
     var onTransparencyChange: ((Double) -> Void)?
+    /// 六处玻璃滑杆任一改动（值已落 UserDefaults），通知外部把设置推到 iCloud
+    var onTuningChange: (() -> Void)?
     var onFolderTransparencyChange: ((Double) -> Void)?
     var onScrimChange: ((Double) -> Void)?
 
@@ -1803,6 +1805,13 @@ final class SettingsPanelView: NSView {
         scrimSlider.doubleValue = max(0, min(100, value))
     }
 
+    /// 远端设置落地后，把六处玻璃滑杆的位置同步回面板（面板正打开时调用）
+    func refreshTuningSliders() {
+        for (i, surface) in GlassSurface.allCases.enumerated() where tuningSliders.indices.contains(i) {
+            tuningSliders[i].doubleValue = GlassTuning.value(surface)
+        }
+    }
+
     /// nil 表示恢复成「版本 x.y.z」
     func setVersionNote(_ note: String?) {
         versionNoteTimer?.invalidate()
@@ -1852,6 +1861,7 @@ final class SettingsPanelView: NSView {
     @objc private func tuningChanged(_ sender: NSSlider) {
         guard GlassSurface.allCases.indices.contains(sender.tag) else { return }
         GlassTuning.set(sender.doubleValue, for: GlassSurface.allCases[sender.tag])
+        onTuningChange?()
     }
 
     /// 面板里的标题是 NSTextField（label），它接到点击会沿响应链把事件漏到主面板的图标上，
