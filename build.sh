@@ -41,3 +41,14 @@ else
 fi
 
 echo "✓ 完成：$(pwd)/$APP"
+
+# 可选：./build.sh --package 编译后自动打发版 zip。
+# 必须带 --keepParent：否则 ditto 会把 .app 内部内容直接归档、丢掉顶层 bundle 目录，
+# 更新器解压后找不到 .app 而报「更新包里没有应用」。
+if [ "$1" == "--package" ]; then
+  VER=$(plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")
+  ZIP="build/launchpad-$VER.zip"
+  echo "→ 打发版包 $ZIP"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  echo "  · $(stat -f%z "$ZIP") 字节"
+fi
