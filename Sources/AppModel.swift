@@ -443,10 +443,23 @@ final class AppModel: ObservableObject {
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = Pipe()
+            var collected = Data()
+            pipe.fileHandleForReading.readabilityHandler = { handle in
+                collected.append(handle.availableData)
+            }
             do { try proc.run() } catch { return }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            proc.waitUntilExit()
-            let out = String(data: data, encoding: .utf8) ?? ""
+            // 等退出，8 秒还不结束就终止，避免 mdls 卡住一直挂着
+            let exitSem = DispatchSemaphore(value: 0)
+            DispatchQueue.global().async { proc.waitUntilExit(); exitSem.signal() }
+            if exitSem.wait(timeout: .now() + 8) == .timedOut {
+                proc.terminate()
+                pipe.fileHandleForReading.readabilityHandler = nil
+                try? pipe.fileHandleForReading.close()
+                return
+            }
+            pipe.fileHandleForReading.readabilityHandler = nil
+            try? pipe.fileHandleForReading.close()
+            let out = String(data: collected, encoding: .utf8) ?? ""
             var names: [String] = []
             for line in out.split(separator: "\n") {
                 guard let r = line.range(of: "kMDItemDisplayName = ") else { continue }
@@ -454,9 +467,13 @@ final class AppModel: ObservableObject {
                 if v.hasPrefix("\""), v.hasSuffix("\""), v.count >= 2 { v = String(v.dropFirst().dropLast()) }
                 names.append(v)
             }
-            guard names.count == paths.count else { return }
+            // 不要求整批等长：能对上多少回填多少，个别解析失败不拖垮其余
             var alias: [String: String] = [:]
-            for (p, n) in zip(paths, names) where !n.isEmpty && n != "null" { alias[p] = n }
+            for i in 0..<min(paths.count, names.count) {
+                let p = paths[i], n = names[i]
+                if !n.isEmpty && n != "null" { alias[p] = n }
+            }
+            guard !alias.isEmpty else { return }
             DispatchQueue.main.async {
                 guard let self else { return }
                 for (p, n) in alias {

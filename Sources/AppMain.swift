@@ -1348,6 +1348,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 图标由 Assets.car 原生按外观渲染；启动时把旧版留下的自定义图标和守护进程清掉
         IconLegacyCleanup.runIfNeeded()
+        // 后台清理超期的磁盘图标位图，避免只增不减
+        DispatchQueue.global(qos: .utility).async { IconStore.pruneDiskCache() }
         let controller = LaunchpadController()
         self.controller = controller
         // 登录项自启发生在开机后不久，而且那时 Finder 还是前台：这种启动静默驻留，

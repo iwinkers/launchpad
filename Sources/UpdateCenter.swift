@@ -237,7 +237,11 @@ final class UpdateChecker {
     }
 
     private func runInstaller(source: String) {
-        let destination = "/Applications/启动台.app"
+        // 目标取当前正在运行的 App 所在目录，不再写死 /Applications；
+        // 先拷到旁侧临时 bundle，校验通过后再替换，拷贝失败就保留旧包。
+        let currentURL = URL(fileURLWithPath: Bundle.main.bundlePath)
+        let destDir = currentURL.deletingLastPathComponent().path
+        let destName = currentURL.lastPathComponent
         let script = """
         #!/bin/sh
         exec >>/tmp/launchpad-update.log 2>&1
@@ -245,11 +249,22 @@ final class UpdateChecker {
         sleep 1.6
         for p in $(pgrep -x Launchpad); do kill -9 "$p" 2>/dev/null; done
         sleep 0.4
-        rm -rf "\(destination)"
-        /usr/bin/ditto "\(source)" "\(destination)"
-        /usr/bin/xattr -dr com.apple.quarantine "\(destination)" 2>/dev/null
+        dest="\(destDir)/\(destName)"
+        incoming="\(destDir)/\(destName).incoming"
+        rm -rf "$incoming"
+        echo "=== ditto to incoming"
+        /usr/bin/ditto "\(source)" "$incoming"
+        if [ ! -f "$incoming/Contents/Info.plist" ]; then
+          echo "=== incoming copy failed, keep old bundle"
+          rm -rf "$incoming"
+          exit 1
+        fi
+        echo "=== replace old bundle"
+        rm -rf "$dest"
+        mv "$incoming" "$dest"
+        /usr/bin/xattr -dr com.apple.quarantine "$dest" 2>/dev/null
         echo "=== replaced, reopening"
-        /usr/bin/open "\(destination)"
+        /usr/bin/open "$dest"
         """
         let path = "/tmp/launchpad-update.sh"
         do {

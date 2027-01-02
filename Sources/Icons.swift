@@ -86,7 +86,8 @@ final class IconStore {
     /// 再把内存里那两份丢掉，免得卸载后还画得出图标
     func forget(path: String) {
         lock.lock(); defer { lock.unlock() }
-        appIcons = appIcons.filter { !$0.key.hasSuffix(path) }
+        appIcons.removeValue(forKey: "L|" + path)
+        appIcons.removeValue(forKey: "D|" + path)
     }
 
     /// 预热：全部丢后台，主线程立刻返回
@@ -302,6 +303,20 @@ final class IconStore {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }()
+
+    /// 清掉磁盘上超期的图标位图：卸载/升级后旧 hash png 不会一直残留堆积
+    static func pruneDiskCache(olderThan days: Int = 7) {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: []) else { return }
+        let cutoff = Date().timeIntervalSince1970 - TimeInterval(days * 86400)
+        for file in files {
+            guard file.pathExtension == "png" else { continue }
+            if let date = (try? fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date),
+               date.timeIntervalSince1970 < cutoff {
+                try? fm.removeItem(at: file)
+            }
+        }
+    }
 
     private static func cacheFile(path: String, dark: Bool) -> URL {
         // 带上 App 的修改时间：应用升级后旧位图自动失效
